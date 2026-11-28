@@ -287,22 +287,25 @@ fn inspected(reader_filter: Option<&ReaderFilter>) -> Result<CardSnapshot, CardP
             crate::card_pin::QualifiedApplication::Absent
         ) {
         (None, PinChangeRecord::Unreadable)
-    } else {
-        crate::card_pin::select_qualified_application_for_pin2(
-            &mut transport,
-            numbering,
-            &context.qualified_application,
-        )?;
+    } else if crate::card_pin::select_qualified_application_for_pin2(
+        &mut transport,
+        numbering,
+        &context.qualified_application,
+    )
+    .is_ok()
+    {
         let pin2_status = transport
             .pin_status_with_scheme(numbering, PinSlot::Pin2)
             .ok();
         let pin2_rec = probe_pin_change_record(&mut transport, numbering, PinSlot::Pin2);
-        crate::card_pin::restore_pkcs15_after_qualified_application(
+        let _ = crate::card_pin::restore_pkcs15_after_qualified_application(
             &mut transport,
             numbering,
             &context.qualified_application,
-        )?;
+        );
         (pin2_status, pin2_rec)
+    } else {
+        (None, PinChangeRecord::Unreadable)
     };
     let pin1_changed = pin_change_record_flag(pin1_record);
     let pin2_changed = pin_change_record_flag(pin2_record);

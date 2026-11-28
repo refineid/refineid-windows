@@ -144,7 +144,7 @@ where
         .read_certificate(CoreCertSlot::Authentication)
         .map_or_else(
             |_| {
-                let der = transport
+                transport
                     .discover_estonian_authentication_profile()
                     .ok()
                     .and_then(|profile| {
@@ -152,9 +152,7 @@ where
                             .read_certificate_at(profile.auth_cert_path())
                             .ok()
                             .map(|cert| cert.as_bytes().to_vec())
-                    });
-                let _ = transport.select_pkcs15_application();
-                der
+                    })
             },
             |der| Some(der.as_bytes().to_vec()),
         );

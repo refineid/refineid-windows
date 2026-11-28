@@ -140,21 +140,22 @@ internal static partial class LocalCardService
     /// <summary>
     /// Signs one document (PDF or ASiC-E) or packages multiple documents into one
     /// ASiC-E container, optionally binding the transaction to a specific reader
-    /// and displayed card serial.
+    /// and displayed card serial. The caller owns <paramref name="pinBytes"/> and
+    /// zeroes it in a <c>finally</c> block after signing completes.
     /// </summary>
     /// <exception cref="NativeRappException">The card or the service refused.</exception>
     /// <exception cref="JsonException">The service reply was malformed.</exception>
     internal static DocumentSignReport SignDocuments(
         string[] paths,
         DocumentFormat format,
-        string? pin,
+        byte[]? pinBytes,
         string reason,
         string? reader,
         string? expectedSerial
     )
     {
         byte[] pathsBytes = [];
-        byte[] pinBytes = [];
+        byte[] pinCopy = [];
         byte[] reasonBytes = [];
         byte[] readerBytes = [];
         byte[] serialBytes = [];
@@ -164,7 +165,7 @@ internal static partial class LocalCardService
                 paths,
                 LocalCardJsonContext.Default.StringArray
             );
-            pinBytes = pin is null ? [] : Encoding.UTF8.GetBytes(pin);
+            pinCopy = pinBytes is { Length: > 0 } ? [.. pinBytes] : [];
             reasonBytes = Encoding.UTF8.GetBytes(reason);
             readerBytes = string.IsNullOrEmpty(reader) ? [] : Encoding.UTF8.GetBytes(reader);
             serialBytes = string.IsNullOrEmpty(expectedSerial)
@@ -177,8 +178,8 @@ internal static partial class LocalCardService
                         (nuint)pathsBytes.Length,
                         (byte)format,
                         GetUserDefaultUILanguage(),
-                        pinBytes,
-                        (nuint)pinBytes.Length,
+                        pinCopy,
+                        (nuint)pinCopy.Length,
                         reasonBytes,
                         (nuint)reasonBytes.Length,
                         readerBytes,
@@ -191,7 +192,7 @@ internal static partial class LocalCardService
         }
         finally
         {
-            Zero(pinBytes, pathsBytes, reasonBytes, readerBytes, serialBytes);
+            Zero(pinCopy, pathsBytes, reasonBytes, readerBytes, serialBytes);
         }
     }
 

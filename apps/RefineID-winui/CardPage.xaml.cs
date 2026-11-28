@@ -280,16 +280,40 @@ internal sealed partial class CardPage : Page
     private static bool StripNonDigitsIfNeeded(PasswordBox box)
     {
         string current = box.Password;
+        bool hasNonDigit = false;
         for (int i = 0; i < current.Length; i++)
         {
             if (!char.IsAsciiDigit(current[i]))
             {
-                box.Password = new string(current.Where(char.IsAsciiDigit).ToArray());
-                return true;
+                hasNonDigit = true;
+                break;
             }
         }
 
-        return false;
+        if (!hasNonDigit)
+        {
+            return false;
+        }
+
+        char[] digits = new char[current.Length];
+        try
+        {
+            int count = 0;
+            for (int i = 0; i < current.Length; i++)
+            {
+                if (char.IsAsciiDigit(current[i]))
+                {
+                    digits[count++] = current[i];
+                }
+            }
+
+            box.Password = new string(digits, 0, count);
+            return true;
+        }
+        finally
+        {
+            Array.Clear(digits);
+        }
     }
 
     private void UpdateActivationForm()
@@ -306,14 +330,25 @@ internal sealed partial class CardPage : Page
         string pin2Again = this.ActivationPin2ConfirmationBox.Password;
 
         bool codeValid = this.snapshot?.ActivationCodeLength is int length && code.Length == length;
-        LengthRange? pin1Lengths = this.snapshot?.Pin1Lengths;
-        LengthRange? pin2Lengths = this.snapshot?.Pin2Lengths;
-        bool pin1Valid = IsPinLength(pin1, pin1Lengths);
+        LengthRange pin1Lengths =
+            this.snapshot?.Pin1Lengths
+            ?? new LengthRange { Min = DefaultPin1MinDigits, Max = CommandDigitCapacity };
+        LengthRange pin2Lengths =
+            this.snapshot?.Pin2Lengths
+            ?? new LengthRange
+            {
+                Min =
+                    this.snapshot?.EstonianCard == true
+                        ? DefaultEstonianPin2MinDigits
+                        : DefaultFineidPin2MinDigits,
+                Max = CommandDigitCapacity,
+            };
+        bool pin1Valid = pin1Lengths.Accepts(pin1.Length);
         bool pin1Repeated = pin1Valid && string.Equals(pin1Again, pin1, StringComparison.Ordinal);
-        bool pin1Differs = pin1Valid && IsPinLength(pin1Again, pin1Lengths) && !pin1Repeated;
-        bool pin2Valid = IsPinLength(pin2, pin2Lengths);
+        bool pin1Differs = pin1Valid && pin1Lengths.Accepts(pin1Again.Length) && !pin1Repeated;
+        bool pin2Valid = pin2Lengths.Accepts(pin2.Length);
         bool pin2Repeated = pin2Valid && string.Equals(pin2Again, pin2, StringComparison.Ordinal);
-        bool pin2Differs = pin2Valid && IsPinLength(pin2Again, pin2Lengths) && !pin2Repeated;
+        bool pin2Differs = pin2Valid && pin2Lengths.Accepts(pin2Again.Length) && !pin2Repeated;
 
         Mark(this.ActivationCodeBoxMark, codeValid, differs: false, isEmpty: code.Length == 0);
         Mark(this.ActivationPin1BoxMark, pin1Valid, differs: false, isEmpty: pin1.Length == 0);
@@ -333,9 +368,6 @@ internal sealed partial class CardPage : Page
         this.ActivateButton.IsEnabled =
             codeValid && (!askPin1 || pin1Repeated) && (!askPin2 || pin2Repeated);
     }
-
-    private static bool IsPinLength(string entry, LengthRange? lengths) =>
-        lengths?.Accepts(entry.Length) ?? false;
 
     private static int MaximumDigits(LengthRange? lengths) => lengths?.Max ?? CommandDigitCapacity;
 
@@ -608,9 +640,9 @@ internal sealed partial class CardPage : Page
             this.RecoveryPanel.Visibility = Visibility.Collapsed;
         }
 
-        // EstEID 2025 initial PIN 2 notice
+        // EstEID 2025 initial PIN 2 notice (shown even if PIN 2 status is unreadable)
         this.CardPagePin2Notice.Visibility =
-            inspected.Pin2RequiresChangeBeforeSigning && inspected.CanChangePin2
+            inspected.Pin2RequiresChangeBeforeSigning && !inspected.Pin2BelowFloor
                 ? Visibility.Visible
                 : Visibility.Collapsed;
 
@@ -652,7 +684,7 @@ internal sealed partial class CardPage : Page
             this.TaskTabsContainer.Visibility = Visibility.Visible;
             this.PinFormPanel.Visibility = Visibility.Visible;
             this.ApplyActiveTaskPresentation();
-            if (focusFirstField)
+            if (focusFirstField && this.isLoaded)
             {
                 _ = this.FirstSecretBox.Focus(FocusState.Programmatic);
             }
@@ -957,6 +989,11 @@ internal sealed partial class CardPage : Page
             .ConfigureAwait(true);
     }
 
+    [SuppressMessage(
+        "Design",
+        "CA1031:Do not catch general exception types",
+        Justification = "Card operations are invoked from async void UI event handlers; catching unexpected failures here prevents process termination and surfaces a safe localized error."
+    )]
     private async Task RunCardOperationAsync(Func<Task> operation)
     {
         if (this.busy)
@@ -985,6 +1022,15 @@ internal sealed partial class CardPage : Page
         catch (Exception error) when (error is DllNotFoundException or EntryPointNotFoundException)
         {
             this.ShowError(Strings.Get("CardServiceNotInstalled"));
+        }
+        catch (Exception error)
+        {
+#if DEBUG
+            DevErrorLog.Report("card operation failed", error.GetType().Name);
+#else
+            _ = error;
+#endif
+            this.ShowError(Strings.Get("UnexpectedOperationError"));
         }
         finally
         {

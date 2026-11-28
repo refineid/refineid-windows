@@ -348,6 +348,9 @@
   <data name="DocumentSignedDevelopment" xml:space="preserve">
     <value>{0} signed (development build)</value>
   </data>
+  <data name="DocumentsSignedCountDevelopment" xml:space="preserve">
+    <value>{0} files signed (development build)</value>
+  </data>
   <data name="UnexpectedOperationError" xml:space="preserve">
     <value>The operation could not be completed.</value>
   </data>

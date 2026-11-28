@@ -348,6 +348,9 @@
   <data name="DocumentSignedDevelopment" xml:space="preserve">
     <value>{0} undertecknad (utvecklingsversion)</value>
   </data>
+  <data name="DocumentsSignedCountDevelopment" xml:space="preserve">
+    <value>{0} filer har undertecknats (utvecklingsversion)</value>
+  </data>
   <data name="UnexpectedOperationError" xml:space="preserve">
     <value>Åtgärden kunde inte slutföras.</value>
   </data>

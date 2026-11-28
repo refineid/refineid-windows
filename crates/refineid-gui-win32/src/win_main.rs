@@ -4,6 +4,7 @@
 
 use crate::{card, identity, pin, version};
 use std::cell::RefCell;
+use std::collections::VecDeque;
 use std::sync::Mutex;
 use zeroize::Zeroize;
 
@@ -265,20 +266,20 @@ enum InboxItem {
     PairStatus(String),
     PairDone(String, bool),
 }
-static INBOX: Mutex<Option<InboxItem>> = Mutex::new(None);
+static INBOX: Mutex<VecDeque<InboxItem>> = Mutex::new(VecDeque::new());
 
 fn inbox_post(item: InboxItem) {
     let mut guard = INBOX
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    *guard = Some(item);
+    guard.push_back(item);
 }
 
 fn inbox_take() -> Option<InboxItem> {
     INBOX
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .take()
+        .pop_front()
 }
 
 /// Build the full window tree invisibly and tear it down again.
@@ -1826,9 +1827,12 @@ fn handle_pin_status_outcome(outcome: Result<pin::PinStatusView, String>) {
 }
 
 fn poll_inbox() {
-    let Some(item) = inbox_take() else {
-        return;
-    };
+    while let Some(item) = inbox_take() {
+        dispatch_inbox_item(item);
+    }
+}
+
+fn dispatch_inbox_item(item: InboxItem) {
     match item {
         InboxItem::Identity(outcome) => handle_identity_outcome(outcome),
         InboxItem::IdentityPhoto(outcome) => {
@@ -1976,14 +1980,9 @@ fn apply_card_health(
         }
     }
     let phone_signing = matches!(current_source(), SigningSource::Phone(_));
-    let local_blocked = !phone_signing
-        && (pin2_requires_change
-            || matches!(
-                attention,
-                identity::CardAttention::ResetPin2 | identity::CardAttention::UseOtherSoftware
-            ));
-    let show_open_pins =
+    let local_blocked =
         !phone_signing && (pin2_requires_change || attention == identity::CardAttention::ResetPin2);
+    let show_open_pins = local_blocked;
     let _ = unsafe { ShowWindow(sign_btn, if local_blocked { SW_HIDE } else { SW_SHOW }) };
     let _ = unsafe {
         ShowWindow(

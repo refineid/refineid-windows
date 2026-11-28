@@ -17,6 +17,7 @@ namespace RefineID;
 using System.Diagnostics.CodeAnalysis;
 using System.IO;
 using System.Linq;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using Microsoft.UI;
@@ -121,41 +122,36 @@ internal sealed partial class MainPage : Page
     {
         this.isLoaded = true;
         this.inspectedReaders = null;
+        bool firstLoad = !this.started;
+        this.started = true;
         try
         {
-            if (this.started)
-            {
-                await this.CheckLocalCardAsync().ConfigureAwait(true);
-                if (this.isLoaded && ReferenceEquals(this.Frame.Content, this))
-                {
-                    this.cardPollTimer.Start();
-                }
-
-                return;
-            }
-
-            this.started = true;
             await this.CheckLocalCardAsync().ConfigureAwait(true);
+            if (firstLoad)
+            {
+                _ = Task.Run(DisableLegacyFirewallRuleSafely);
+                this.ShowDriverLaneHintIfNeeded();
+                bool quiet = true;
+#if DEBUG
+                quiet = !Array.Exists(
+                    Environment.GetCommandLineArgs(),
+                    argument => argument == AutoPairArgument
+                );
+#endif
+                await this.RunRemoteCardAsync(quiet).ConfigureAwait(true);
+            }
+        }
+        catch (Exception error)
+        {
+            this.ReportUnexpectedFailure("load main page failed", error);
+        }
+        finally
+        {
             if (this.isLoaded && ReferenceEquals(this.Frame.Content, this))
             {
                 this.ContentRoot.Visibility = Visibility.Visible;
                 this.cardPollTimer.Start();
             }
-
-            _ = Task.Run(DisableLegacyFirewallRuleSafely);
-            this.ShowDriverLaneHintIfNeeded();
-            bool quiet = true;
-#if DEBUG
-            quiet = !Array.Exists(
-                Environment.GetCommandLineArgs(),
-                argument => argument == AutoPairArgument
-            );
-#endif
-            await this.RunRemoteCardAsync(quiet).ConfigureAwait(true);
-        }
-        catch (Exception error)
-        {
-            this.ReportUnexpectedFailure("load main page failed", error);
         }
     }
 
@@ -179,6 +175,7 @@ internal sealed partial class MainPage : Page
     private void OnUnloaded(object sender, RoutedEventArgs args)
     {
         this.isLoaded = false;
+        this.inspectionGeneration++;
         this.cardPollTimer.Stop();
         this.CancelOutcomeAutoClear();
         this.AbortActivePinPrompt();
@@ -380,14 +377,11 @@ internal sealed partial class MainPage : Page
         if (dialog.PairedHandle is ulong pairedHandle)
         {
             ulong generation = ++this.pairingGeneration;
+            this.remoteHolder = null;
             this.hasPairing = true;
             this.RefreshUi();
             await this.ReadPairedCardAsync(pairedHandle, quiet: false, generation)
                 .ConfigureAwait(true);
-        }
-        else if (this.localCard is LocalCardSnapshot card)
-        {
-            this.AutoOpenPinCodesIfNeeded(card);
         }
     }
 
@@ -432,7 +426,11 @@ internal sealed partial class MainPage : Page
         }
         finally
         {
-            this.SetBusy(false);
+            if (generation == this.pairingGeneration)
+            {
+                this.SetBusy(false);
+            }
+
             NativeRappService.EndPairing(handle);
         }
     }
@@ -470,13 +468,16 @@ internal sealed partial class MainPage : Page
             this.remoteHolder = null;
             this.hasPairing = false;
             this.RefreshUi();
-            if (this.IdentityActionButton.IsEnabled)
+            if (this.isLoaded && ReferenceEquals(this.Frame.Content, this))
             {
-                _ = this.IdentityActionButton.Focus(FocusState.Programmatic);
-            }
-            else if (this.RemoteAccessButton.Visibility == Visibility.Visible)
-            {
-                _ = this.RemoteAccessButton.Focus(FocusState.Programmatic);
+                if (this.IdentityActionButton.IsEnabled)
+                {
+                    _ = this.IdentityActionButton.Focus(FocusState.Programmatic);
+                }
+                else if (this.RemoteAccessButton.Visibility == Visibility.Visible)
+                {
+                    _ = this.RemoteAccessButton.Focus(FocusState.Programmatic);
+                }
             }
         }
         catch (NativeRappException error)
@@ -569,11 +570,21 @@ internal sealed partial class MainPage : Page
         }
         catch (NativeRappException)
         {
+            if (generation != this.inspectionGeneration || !this.isLoaded)
+            {
+                return;
+            }
+
             this.ClearLocalCardState();
             return;
         }
         catch (Exception error) when (error is DllNotFoundException or EntryPointNotFoundException)
         {
+            if (generation != this.inspectionGeneration || !this.isLoaded)
+            {
+                return;
+            }
+
             this.ClearLocalCardState();
             this.retryAt = DateTimeOffset.UtcNow + RetryInterval;
             this.ShowStatusError(Strings.Get("CardServiceNotInstalled"));
@@ -654,7 +665,14 @@ internal sealed partial class MainPage : Page
                 this.contactlessReaderWithoutCan = null;
                 this.localCard = snapshot;
                 this.inspectedReaders = readers;
-                if (!snapshot.Pin2RequiresChangeBeforeSigning)
+                if (
+                    snapshot.Pin2Changed == true
+                    || !string.Equals(
+                        snapshot.IdentityKey,
+                        this.pin2ChangeRequiredCardKey,
+                        StringComparison.Ordinal
+                    )
+                )
                 {
                     this.pin2ChangeRequiredCardKey = null;
                     this.ClearPin2FailureIfPresent();
@@ -696,6 +714,11 @@ internal sealed partial class MainPage : Page
         }
         catch (Exception error) when (error is DllNotFoundException or EntryPointNotFoundException)
         {
+            if (generation != this.inspectionGeneration || !this.isLoaded)
+            {
+                return;
+            }
+
             this.ClearLocalCardState();
             this.retryAt = DateTimeOffset.UtcNow + RetryInterval;
             this.ShowStatusError(Strings.Get("CardServiceNotInstalled"));
@@ -709,6 +732,7 @@ internal sealed partial class MainPage : Page
 
     private void ClearLocalCardState()
     {
+        this.selectedReader = null;
         this.inspectedReaders = null;
         this.autoOpenedCardKey = null;
         this.pin2ChangeRequiredCardKey = null;
@@ -945,7 +969,7 @@ internal sealed partial class MainPage : Page
     )]
     private async void ChooseDocuments_Click(object sender, RoutedEventArgs args)
     {
-        if (this.documentBusy || App.MainWindow is not Window window)
+        if (this.documentBusy || this.modalDialogOpen || App.MainWindow is not Window window)
         {
             return;
         }
@@ -957,6 +981,7 @@ internal sealed partial class MainPage : Page
         picker.FileTypeFilter.Add("*");
 
         IReadOnlyList<StorageFile> files;
+        this.modalDialogOpen = true;
         try
         {
             InitializeWithWindow.Initialize(picker, WindowNative.GetWindowHandle(window));
@@ -966,9 +991,15 @@ internal sealed partial class MainPage : Page
         {
 #if DEBUG
             DevErrorLog.Report("file chooser not opened", error.GetType().Name);
+#else
+            _ = error;
 #endif
             this.ShowStatusError(Strings.Get("FileChooserNotOpened"));
             return;
+        }
+        finally
+        {
+            this.modalDialogOpen = false;
         }
 
         if (!this.documentBusy && this.isLoaded && files is { Count: > 0 })
@@ -1324,10 +1355,10 @@ internal sealed partial class MainPage : Page
         bool anyDevelopmentBuild = false;
         bool needPin2Change = false;
         bool reinspectAfter = false;
+        byte[]? enteredPinBytes = null;
 
         try
         {
-            string? enteredPin = null;
             if (useLocalCard)
             {
                 // Fresh pre-prompt inspect catches same-reader card swaps before
@@ -1358,9 +1389,9 @@ internal sealed partial class MainPage : Page
                 signingCard = fresh;
                 this.localCard = fresh;
 
-                enteredPin = await this.PromptForPin2Async(signingCard, targets, format)
+                enteredPinBytes = await this.PromptForPin2Async(signingCard, targets, format)
                     .ConfigureAwait(true);
-                if (enteredPin is null)
+                if (enteredPinBytes is null)
                 {
                     return;
                 }
@@ -1391,7 +1422,7 @@ internal sealed partial class MainPage : Page
                         LocalCardService.SignDocuments(
                             targets,
                             DocumentFormat.AsicE,
-                            enteredPin,
+                            enteredPinBytes,
                             string.Empty,
                             boundReader,
                             boundSerial
@@ -1419,7 +1450,7 @@ internal sealed partial class MainPage : Page
                                 LocalCardService.SignDocuments(
                                     [pdf],
                                     DocumentFormat.Pades,
-                                    enteredPin,
+                                    enteredPinBytes,
                                     string.Empty,
                                     boundReader,
                                     boundSerial
@@ -1479,92 +1510,107 @@ internal sealed partial class MainPage : Page
         {
 #if DEBUG
             DevErrorLog.Report("document signing failed", error.GetType().Name);
+#else
+            _ = error;
 #endif
             failures.Add(Strings.Get("UnexpectedOperationError"));
         }
         finally
         {
+            if (enteredPinBytes is not null)
+            {
+                CryptographicOperations.ZeroMemory(enteredPinBytes);
+            }
+
             this.documentBusy = false;
-        }
 
-        if (signedPaths.Count > 0)
-        {
-            bool wasAllPdfs = this.AllQueuedArePdfs();
-            int removed = this.queuedDocuments.RemoveAll(item =>
-                signedPaths.Contains(item, StringComparer.OrdinalIgnoreCase)
-            );
-            if (removed > 0)
+            if (signedPaths.Count > 0)
             {
-                if (this.queuedDocuments.Count == 0)
+                bool wasAllPdfs = this.AllQueuedArePdfs();
+                int removed = this.queuedDocuments.RemoveAll(item =>
+                    signedPaths.Contains(item, StringComparer.OrdinalIgnoreCase)
+                );
+                if (removed > 0)
                 {
-                    this.selectedFormat = DocumentFormat.Pades;
+                    if (this.queuedDocuments.Count == 0)
+                    {
+                        this.selectedFormat = DocumentFormat.Pades;
+                    }
+                    else if (!this.AllQueuedArePdfs())
+                    {
+                        this.selectedFormat = DocumentFormat.AsicE;
+                    }
+                    else if (!wasAllPdfs)
+                    {
+                        this.selectedFormat = DocumentFormat.Pades;
+                    }
+
+                    this.batchRevision++;
+                    this.RebuildDocumentPile();
                 }
-                else if (!this.AllQueuedArePdfs())
+
+                if (signedOutputs.Count == 1)
                 {
-                    this.selectedFormat = DocumentFormat.AsicE;
+                    string outputName = Path.GetFileName(signedOutputs[0]);
+                    this.pendingOutcome = anyDevelopmentBuild
+                        ? Strings.Format("DocumentSignedDevelopment", outputName)
+                        : Strings.Format("DocumentSignedNamed", outputName);
                 }
-                else if (!wasAllPdfs)
+                else
                 {
-                    this.selectedFormat = DocumentFormat.Pades;
+                    this.pendingOutcome = anyDevelopmentBuild
+                        ? Strings.Format("DocumentsSignedCountDevelopment", signedOutputs.Count)
+                        : Strings.Format("DocumentsSignedCount", signedOutputs.Count);
+                }
+            }
+
+            if (failures.Count > 0)
+            {
+                if (needPin2Change)
+                {
+                    this.pin2ChangeRequiredCardKey = signingCard?.IdentityKey;
+                    this.pendingFailure = Strings.Get("Pin2ChangeRequiredText");
+                }
+                else
+                {
+                    this.pendingFailure = string.Join("\n", failures);
                 }
 
-                this.batchRevision++;
-                this.RebuildDocumentPile();
+                reinspectAfter = useLocalCard;
             }
 
-            if (signedOutputs.Count == 1)
+            this.RefreshUi();
+            if (this.pendingFailure is null && this.pendingOutcome is not null)
             {
-                string outputName = Path.GetFileName(signedOutputs[0]);
-                this.pendingOutcome = anyDevelopmentBuild
-                    ? Strings.Format("DocumentSignedDevelopment", outputName)
-                    : Strings.Format("DocumentSignedNamed", outputName);
+                this.ScheduleOutcomeAutoClear();
             }
-            else
-            {
-                this.pendingOutcome = anyDevelopmentBuild
-                    ? Strings.Format(
-                        "DocumentSignedDevelopment",
-                        Strings.Format("DocumentsSignedCount", signedOutputs.Count)
-                    )
-                    : Strings.Format("DocumentsSignedCount", signedOutputs.Count);
-            }
-        }
-
-        if (failures.Count > 0)
-        {
-            if (needPin2Change)
-            {
-                this.pin2ChangeRequiredCardKey = signingCard?.IdentityKey;
-                this.pendingFailure = Strings.Get("Pin2ChangeRequiredText");
-            }
-            else
-            {
-                this.pendingFailure = string.Join("\n", failures);
-            }
-
-            reinspectAfter = useLocalCard;
-        }
-
-        this.RefreshUi();
-        if (this.pendingFailure is null && this.pendingOutcome is not null)
-        {
-            this.ScheduleOutcomeAutoClear();
         }
 
         if (reinspectAfter && this.isLoaded)
         {
             this.inspectedReaders = null;
-            await this.CheckLocalCardAsync().ConfigureAwait(true);
+            try
+            {
+                await this.CheckLocalCardAsync().ConfigureAwait(true);
+            }
+            catch (Exception error)
+            {
+#if DEBUG
+                DevErrorLog.Report("post-sign card reinspect failed", error.GetType().Name);
+#else
+                _ = error;
+#endif
+            }
         }
     }
 
     /// <summary>
     /// Modal Signature PIN 2 prompt matching macOS `StatusView+PinPrompt.swift`,
     /// displaying the bound card identity and document batch summary, enforcing
-    /// the inspected card's PIN 2 digit limits, and clearing the password box
-    /// immediately before returning.
+    /// the inspected card's PIN 2 digit limits, and returning an owned UTF-8 byte
+    /// buffer that the caller zeroes in a <c>finally</c> block.
     /// </summary>
-    private async Task<string?> PromptForPin2Async(
+    private async Task<byte[]?> PromptForPin2Async(
         LocalCardSnapshot card,
         string[] targets,
         DocumentFormat format
@@ -1648,8 +1694,25 @@ internal sealed partial class MainPage : Page
 
             if (needsFilter)
             {
-                string digits = new(current.Where(char.IsAsciiDigit).Take(maxLength).ToArray());
-                pinBox.Password = digits;
+                char[] filtered = new char[Math.Min(current.Length, maxLength)];
+                try
+                {
+                    int count = 0;
+                    for (int i = 0; i < current.Length && count < maxLength; i++)
+                    {
+                        if (char.IsAsciiDigit(current[i]))
+                        {
+                            filtered[count++] = current[i];
+                        }
+                    }
+
+                    pinBox.Password = new string(filtered, 0, count);
+                }
+                finally
+                {
+                    Array.Clear(filtered);
+                }
+
                 return;
             }
 
@@ -1671,7 +1734,9 @@ internal sealed partial class MainPage : Page
             }
 
             string entered = pinBox.Password;
-            return entered.Length >= minLength && entered.Length <= maxLength ? entered : null;
+            return entered.Length >= minLength && entered.Length <= maxLength
+                ? Encoding.UTF8.GetBytes(entered)
+                : null;
         }
         finally
         {
@@ -1782,6 +1847,11 @@ internal sealed partial class MainPage : Page
         if (this.localCard is LocalCardSnapshot card)
         {
             return card.CanSign && !this.IsLocallyBlockedByInitialPin2(card);
+        }
+
+        if (this.selectedReader is not null || this.contactlessReaderWithoutCan is not null)
+        {
+            return false;
         }
 
         return this.remoteHolder is not null;
@@ -1973,7 +2043,17 @@ internal sealed partial class MainPage : Page
         Application.Current.Resources.TryGetValue(key, out object? resource)
         && resource is Brush brush
             ? brush
-            : (fallback ?? FallbackTextBrush);
+            : (
+                fallback
+                ?? (
+                    Application.Current.Resources.TryGetValue(
+                        "TextFillColorPrimaryBrush",
+                        out object? primary
+                    ) && primary is Brush primaryBrush
+                        ? primaryBrush
+                        : FallbackTextBrush
+                )
+            );
 
     private void SetBusy(bool busy)
     {

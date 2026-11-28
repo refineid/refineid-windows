@@ -348,6 +348,9 @@
   <data name="DocumentSignedDevelopment" xml:space="preserve">
     <value>{0} allekirjoitettu (kehitysversio)</value>
   </data>
+  <data name="DocumentsSignedCountDevelopment" xml:space="preserve">
+    <value>{0} tiedostoa allekirjoitettu (kehitysversio)</value>
+  </data>
   <data name="UnexpectedOperationError" xml:space="preserve">
     <value>Toimintoa ei voitu suorittaa.</value>
   </data>
