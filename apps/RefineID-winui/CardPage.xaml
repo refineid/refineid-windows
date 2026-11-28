@@ -44,48 +44,6 @@
                     Visibility="Collapsed"
                 />
 
-                <!--  Contactless NFC priming (shown alone when a contactless card needs CAN,
-                      or collapsed beneath the PIN panel for activated cards).  -->
-                <Expander
-                    x:Name="NfcExpander"
-                    x:Uid="NfcExpander"
-                    HorizontalAlignment="Stretch"
-                    HorizontalContentAlignment="Stretch"
-                    AutomationProperties.AutomationId="NfcExpander"
-                    AutomationProperties.Name="Contactless NFC"
-                    CornerRadius="10"
-                    Header="Contactless NFC"
-                    Visibility="Collapsed"
-                >
-                    <StackPanel Padding="0,8,0,4" Spacing="10">
-                        <Grid ColumnSpacing="10">
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="*" />
-                                <ColumnDefinition Width="Auto" />
-                            </Grid.ColumnDefinitions>
-                            <PasswordBox
-                                x:Name="CanBox"
-                                x:Uid="CanBox"
-                                AutomationProperties.AutomationId="CanBox"
-                                AutomationProperties.Name="Card access number (CAN)"
-                                Header="Card access number (CAN)"
-                                MaxLength="6"
-                                PasswordRevealMode="Peek"
-                            />
-                            <Button
-                                x:Name="EnableNfcButton"
-                                x:Uid="EnableNfcButton"
-                                Grid.Column="1"
-                                VerticalAlignment="Bottom"
-                                AutomationProperties.AutomationId="EnableNfcButton"
-                                AutomationProperties.Name="Enable NFC access"
-                                Click="EnableNfcButton_Click"
-                                Content="Enable NFC access"
-                            />
-                        </Grid>
-                    </StackPanel>
-                </Expander>
-
                 <StackPanel
                     x:Name="ManagementPanel"
                     IsHitTestVisible="False"

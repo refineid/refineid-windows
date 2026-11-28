@@ -156,24 +156,6 @@
   <data name="ReaderComboBox.AutomationProperties.Name" xml:space="preserve">
     <value>Kortinlukija</value>
   </data>
-  <data name="NfcExpander.Header" xml:space="preserve">
-    <value>Lähiluku (NFC)</value>
-  </data>
-  <data name="NfcExpander.AutomationProperties.Name" xml:space="preserve">
-    <value>Lähiluku (NFC)</value>
-  </data>
-  <data name="CanBox.Header" xml:space="preserve">
-    <value>Kortin pääsykoodi (CAN)</value>
-  </data>
-  <data name="CanBox.AutomationProperties.Name" xml:space="preserve">
-    <value>Kortin pääsykoodi (CAN)</value>
-  </data>
-  <data name="EnableNfcButton.Content" xml:space="preserve">
-    <value>Ota lähiluku käyttöön</value>
-  </data>
-  <data name="EnableNfcButton.AutomationProperties.Name" xml:space="preserve">
-    <value>Ota lähiluku käyttöön</value>
-  </data>
   <data name="ChangePin1Tab.Content" xml:space="preserve">
     <value>Vaihda PIN 1</value>
   </data>
@@ -314,12 +296,6 @@
   </data>
   <data name="CardPageBusyRing.AutomationProperties.Name" xml:space="preserve">
     <value>Viestitään kortin kanssa</value>
-  </data>
-  <data name="SelectReaderWithCardFirst" xml:space="preserve">
-    <value>Valitse ensin lukija, jossa on kortti.</value>
-  </data>
-  <data name="NfcAccessEnabled" xml:space="preserve">
-    <value>Lähiluku on päällä.</value>
   </data>
   <data name="CardServiceResponseUnreadable" xml:space="preserve">
     <value>Korttipalvelun vastausta ei voitu lukea.</value>

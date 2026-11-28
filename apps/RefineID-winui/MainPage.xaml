@@ -75,6 +75,16 @@
                                     Glyph="&#xE77B;"
                                 />
 
+                                <TextBlock
+                                    x:Name="IdentityLabelText"
+                                    Grid.Column="1"
+                                    VerticalAlignment="Center"
+                                    AutomationProperties.AutomationId="PersonCard"
+                                    TextTrimming="CharacterEllipsis"
+                                    TextWrapping="WrapWholeWords"
+                                    Visibility="Collapsed"
+                                />
+
                                 <Button
                                     x:Name="IdentityActionButton"
                                     Grid.Column="1"
@@ -82,14 +92,14 @@
                                     HorizontalAlignment="Stretch"
                                     HorizontalContentAlignment="Left"
                                     VerticalAlignment="Center"
-                                    AutomationProperties.AutomationId="PersonCard"
+                                    AutomationProperties.AutomationId="PersonCardAction"
                                     Background="Transparent"
                                     BorderThickness="0"
                                     Click="IdentityAction_Click"
-                                    IsEnabled="False"
+                                    Visibility="Collapsed"
                                 >
                                     <TextBlock
-                                        x:Name="IdentityText"
+                                        x:Name="IdentityActionText"
                                         TextTrimming="CharacterEllipsis"
                                         TextWrapping="WrapWholeWords"
                                     />

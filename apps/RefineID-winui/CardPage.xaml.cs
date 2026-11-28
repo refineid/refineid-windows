@@ -28,7 +28,7 @@ using Microsoft.UI.Xaml.Navigation;
 /// <summary>
 /// The macOS-aligned PIN Codes page: 4-tab Change/Reset PIN selector with
 /// 1-try-floor recovery guidance, EstEID 2025 initial PIN 2 notice, Attempts
-/// left footer, card activation, and contactless NFC priming.
+/// left footer, and card activation.
 /// Every modifying command is bound to the inspected reader and card serial;
 /// secrets are cleared on submit, tab switch, card swap, and page exit.
 /// </summary>
@@ -55,6 +55,9 @@ internal sealed partial class CardPage : Page
     private bool isLoaded;
     private bool refreshingReaders;
     private bool polling;
+    private bool modalDialogOpen;
+    private string? lastInspectedReader;
+    private string? declinedAccessNumberReader;
     private string? requestedReader;
     private LocalCardSnapshot? handedOver;
     private PinCodeTask? requestedTask;
@@ -80,7 +83,7 @@ internal sealed partial class CardPage : Page
         }
 
         await this.RefreshReadersAsync().ConfigureAwait(true);
-        if (this.isLoaded && ReferenceEquals(this.Frame.Content, this))
+        if (this.isLoaded && ReferenceEquals(this.Frame?.Content, this))
         {
             this.readerPollTimer.Start();
         }
@@ -89,6 +92,7 @@ internal sealed partial class CardPage : Page
     private void OnUnloaded(object sender, RoutedEventArgs args)
     {
         this.isLoaded = false;
+        this.declinedAccessNumberReader = null;
         this.readerPollTimer.Stop();
         this.ClearAllSecretFields();
     }
@@ -129,7 +133,7 @@ internal sealed partial class CardPage : Page
     )]
     private async void PollReaders()
     {
-        if (this.busy || this.polling)
+        if (this.busy || this.polling || this.modalDialogOpen)
         {
             return;
         }
@@ -144,10 +148,11 @@ internal sealed partial class CardPage : Page
             if (
                 this.isLoaded
                 && !this.busy
+                && !this.modalDialogOpen
                 && !readers.SequenceEqual(shown, StringComparer.Ordinal)
             )
             {
-                await this.RefreshReadersAsync().ConfigureAwait(true);
+                await this.RefreshReadersAsync(fromPoll: true).ConfigureAwait(true);
             }
         }
         catch (Exception)
@@ -165,7 +170,7 @@ internal sealed partial class CardPage : Page
         SelectionChangedEventArgs args
     )
     {
-        if (this.refreshingReaders || this.busy)
+        if (this.refreshingReaders || this.busy || this.modalDialogOpen)
         {
             return;
         }
@@ -176,28 +181,8 @@ internal sealed partial class CardPage : Page
             return;
         }
 
+        this.declinedAccessNumberReader = null;
         await this.RunCardOperationAsync(this.InspectSelectedReaderAsync).ConfigureAwait(true);
-    }
-
-    private async void EnableNfcButton_Click(object sender, RoutedEventArgs args)
-    {
-        string? reader = this.SelectedReader();
-        if (reader is null)
-        {
-            this.ShowError(Strings.Get("SelectReaderWithCardFirst"));
-            return;
-        }
-
-        string can = this.CanBox.Password;
-        this.CanBox.Password = string.Empty;
-        await this.RunCardOperationAsync(async () =>
-            {
-                _ = await Task.Run(() => LocalCardService.PrimeContactless(reader, can))
-                    .ConfigureAwait(true);
-                await this.InspectSelectedReaderAsync().ConfigureAwait(true);
-                this.ShowSuccess(Strings.Get("NfcAccessEnabled"));
-            })
-            .ConfigureAwait(true);
     }
 
     private void TaskTab_Click(object sender, RoutedEventArgs args)
@@ -483,56 +468,69 @@ internal sealed partial class CardPage : Page
             .ConfigureAwait(true);
     }
 
-    private async Task RefreshReadersAsync()
+    private async Task RefreshReadersAsync(bool fromPoll = false)
     {
-        if (this.busy)
+        if (this.busy || this.modalDialogOpen)
         {
             return;
         }
 
         string? previous = this.SelectedReader() ?? this.requestedReader;
         this.requestedReader = null;
-        await this.RunCardOperationAsync(async () =>
-            {
-                IReadOnlyList<string> readers = await Task.Run(LocalCardService.PresentReaders)
-                    .ConfigureAwait(true);
-                this.refreshingReaders = true;
-                try
+        await this.RunCardOperationAsync(
+                async () =>
                 {
-                    this.ReaderComboBox.Visibility =
-                        readers.Count > 1 ? Visibility.Visible : Visibility.Collapsed;
-                    this.ReaderComboBox.ItemsSource = readers;
-                    this.ReaderComboBox.SelectedItem =
-                        previous is not null && readers.Contains(previous, StringComparer.Ordinal)
-                            ? previous
-                        : readers.Count > 0 ? readers[0]
-                        : null;
-                }
-                finally
-                {
-                    this.refreshingReaders = false;
-                }
-
-                if (readers.Count == 0)
-                {
-                    this.ClearCard();
-                    this.StatusInfoBar.IsOpen = false;
-                    if (this.Frame.CanGoBack)
+                    IReadOnlyList<string> readers = await Task.Run(LocalCardService.PresentReaders)
+                        .ConfigureAwait(true);
+                    if (
+                        this.declinedAccessNumberReader is string declined
+                        && !readers.Contains(declined, StringComparer.Ordinal)
+                    )
                     {
-                        this.Frame.GoBack();
+                        this.declinedAccessNumberReader = null;
                     }
 
-                    return;
-                }
+                    this.refreshingReaders = true;
+                    try
+                    {
+                        this.ReaderComboBox.Visibility =
+                            readers.Count > 1 ? Visibility.Visible : Visibility.Collapsed;
+                        this.ReaderComboBox.ItemsSource = readers;
+                        this.ReaderComboBox.SelectedItem =
+                            previous is not null
+                            && readers.Contains(previous, StringComparer.Ordinal)
+                                ? previous
+                            : readers.Count > 0 ? readers[0]
+                            : null;
+                    }
+                    finally
+                    {
+                        this.refreshingReaders = false;
+                    }
 
-                await this.InspectSelectedReaderAsync().ConfigureAwait(true);
-            })
+                    if (readers.Count == 0)
+                    {
+                        this.ClearCard();
+                        this.StatusInfoBar.IsOpen = false;
+                        if (this.Frame?.CanGoBack == true)
+                        {
+                            this.Frame.GoBack();
+                        }
+
+                        return;
+                    }
+
+                    await this.InspectSelectedReaderAsync().ConfigureAwait(true);
+                },
+                skipDeclinedAccessNumberPrompt: fromPoll
+            )
             .ConfigureAwait(true);
     }
 
     private async Task InspectSelectedReaderAsync()
     {
         string? reader = this.SelectedReader();
+        this.lastInspectedReader = reader;
         if (reader is null)
         {
             this.ClearCard();
@@ -567,23 +565,10 @@ internal sealed partial class CardPage : Page
         this.ShowCardSections(inspected);
     }
 
-    private void ShowContactlessPrimingOnly()
-    {
-        this.snapshot = null;
-        this.activeTask = null;
-        this.activationShown = false;
-        this.ClearAllSecretFields();
-        this.NfcExpander.Visibility = Visibility.Visible;
-        this.NfcExpander.IsExpanded = true;
-        this.PinCodesPanel.Visibility = Visibility.Collapsed;
-        this.ActivationBorder.Visibility = Visibility.Collapsed;
-    }
-
     private void ShowCardSections(LocalCardSnapshot? inspected)
     {
         if (inspected is null)
         {
-            this.NfcExpander.Visibility = Visibility.Collapsed;
             this.PinCodesPanel.Visibility = Visibility.Collapsed;
             this.ActivationBorder.Visibility = Visibility.Collapsed;
             this.activationShown = false;
@@ -602,8 +587,6 @@ internal sealed partial class CardPage : Page
         AutomationProperties.SetName(this.ActivationPanel, title);
 
         Visibility managing = unactivated ? Visibility.Collapsed : Visibility.Visible;
-        this.NfcExpander.Visibility = managing;
-        this.NfcExpander.IsExpanded = false;
         this.PinCodesPanel.Visibility = managing;
         this.ActivationBorder.Visibility = activated ? Visibility.Collapsed : Visibility.Visible;
 
@@ -994,13 +977,19 @@ internal sealed partial class CardPage : Page
         "CA1031:Do not catch general exception types",
         Justification = "Card operations are invoked from async void UI event handlers; catching unexpected failures here prevents process termination and surfaces a safe localized error."
     )]
-    private async Task RunCardOperationAsync(Func<Task> operation)
+    private async Task RunCardOperationAsync(
+        Func<Task> operation,
+        bool allowAccessNumberPrompt = true,
+        bool skipDeclinedAccessNumberPrompt = false
+    )
     {
         if (this.busy)
         {
             return;
         }
 
+        string? promptReader = null;
+        this.lastInspectedReader = null;
         this.SetBusy(true);
         try
         {
@@ -1008,8 +997,35 @@ internal sealed partial class CardPage : Page
         }
         catch (NativeRappException error) when (error.Code == "access_number_required")
         {
+            string? failedReader = this.lastInspectedReader;
             this.StatusInfoBar.IsOpen = false;
-            this.ShowContactlessPrimingOnly();
+            this.ClearCard();
+            bool stillSelected =
+                failedReader is not null
+                && string.Equals(this.SelectedReader(), failedReader, StringComparison.Ordinal);
+            bool previouslyDeclined =
+                skipDeclinedAccessNumberPrompt
+                && failedReader is not null
+                && string.Equals(
+                    failedReader,
+                    this.declinedAccessNumberReader,
+                    StringComparison.Ordinal
+                );
+            if (allowAccessNumberPrompt && stillSelected && !previouslyDeclined)
+            {
+                promptReader = failedReader;
+            }
+            else if (previouslyDeclined)
+            {
+                this.ShowStatus(
+                    InfoBarSeverity.Informational,
+                    Strings.Get("ContactlessAccessNumber")
+                );
+            }
+            else
+            {
+                this.ShowError(error.Message);
+            }
         }
         catch (NativeRappException error)
         {
@@ -1036,6 +1052,104 @@ internal sealed partial class CardPage : Page
         {
             this.SetBusy(false);
         }
+
+        if (promptReader is string reader)
+        {
+            await this.PromptAccessNumberAsync(reader).ConfigureAwait(true);
+        }
+    }
+
+    [SuppressMessage(
+        "Design",
+        "CA1031:Do not catch general exception types",
+        Justification = "Access-number prompting can run from async void handlers; catching dialog failures prevents process termination and surfaces a safe localized error."
+    )]
+    private async Task PromptAccessNumberAsync(string reader)
+    {
+        if (!this.isLoaded || !ReferenceEquals(this.Frame?.Content, this))
+        {
+            return;
+        }
+
+        if (this.modalDialogOpen || this.XamlRoot is null)
+        {
+            this.ShowStatus(InfoBarSeverity.Informational, Strings.Get("ContactlessAccessNumber"));
+            return;
+        }
+
+        bool primed;
+        this.modalDialogOpen = true;
+        try
+        {
+            var dialog = new AccessNumberDialog(reader) { XamlRoot = this.XamlRoot };
+            _ = await dialog.ShowAsync();
+            primed = dialog.Primed;
+        }
+        catch (Exception error)
+        {
+#if DEBUG
+            DevErrorLog.Report("access number dialog failed", error.GetType().Name);
+#else
+            _ = error;
+#endif
+            this.ShowError(Strings.Get("UnexpectedOperationError"));
+            return;
+        }
+        finally
+        {
+            this.modalDialogOpen = false;
+        }
+
+        if (!this.isLoaded || !ReferenceEquals(this.Frame?.Content, this))
+        {
+            return;
+        }
+
+        string? currentReader = this.SelectedReader();
+        if (currentReader is null)
+        {
+            this.ClearCard();
+            if (this.Frame?.CanGoBack == true)
+            {
+                this.Frame.GoBack();
+            }
+
+            return;
+        }
+
+        if (!string.Equals(currentReader, reader, StringComparison.Ordinal))
+        {
+            await this.RunCardOperationAsync(this.InspectSelectedReaderAsync).ConfigureAwait(true);
+            return;
+        }
+
+        if (primed)
+        {
+            this.declinedAccessNumberReader = null;
+            await this.RunCardOperationAsync(
+                    this.InspectSelectedReaderAsync,
+                    allowAccessNumberPrompt: false
+                )
+                .ConfigureAwait(true);
+        }
+        else
+        {
+            this.declinedAccessNumberReader = reader;
+            if (
+                this.ReaderComboBox.Visibility != Visibility.Visible
+                && this.Frame?.CanGoBack == true
+            )
+            {
+                this.Frame.GoBack();
+            }
+            else
+            {
+                this.ShowStatus(
+                    InfoBarSeverity.Informational,
+                    Strings.Get("ContactlessAccessNumber")
+                );
+            }
+        }
     }
 
     private bool TryGetBoundCard(out string reader, out string serial)
@@ -1061,7 +1175,6 @@ internal sealed partial class CardPage : Page
 
     private void ClearAllSecretFields() =>
         Clear(
-            this.CanBox,
             this.FirstSecretBox,
             this.NewSecretBox,
             this.ConfirmSecretBox,

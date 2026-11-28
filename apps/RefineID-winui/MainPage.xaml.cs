@@ -100,9 +100,12 @@ internal sealed partial class MainPage : Page
         this.dispatcher = DispatcherQueue.GetForCurrentThread();
         this.cardPollTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
         this.cardPollTimer.Tick += (s, e) => this.CheckLocalCard();
-        this.DiagnosticsText.Text = DiagnosticsLabel();
 #if DEBUG
-        this.DiagnosticsText.Tapped += (sender, args) => DevErrorWindow.ShowWindow();
+        // Development builds show the build version in the window title bar, so
+        // the bottom caption stays hidden to avoid duplicating it on the main screen.
+        this.DiagnosticsText.Visibility = Visibility.Collapsed;
+#else
+        this.DiagnosticsText.Text = DiagnosticsLabel();
 #endif
         this.Loaded += this.OnLoaded;
         this.Unloaded += this.OnUnloaded;
@@ -190,8 +193,37 @@ internal sealed partial class MainPage : Page
         }
     }
 
-    private void Pins_Click(object sender, RoutedEventArgs args) =>
-        this.OpenCardPage(this.localCard, initialTask: null);
+    [SuppressMessage(
+        "Design",
+        "CA1031:Do not catch general exception types",
+        Justification = "An exception leaving an async void click handler terminates the process; errors are surfaced in the status bar."
+    )]
+    private async void Pins_Click(object sender, RoutedEventArgs args)
+    {
+        try
+        {
+            if (this.localCard is null && this.contactlessReaderWithoutCan is string reader)
+            {
+                await this.PromptAccessNumberAsync(reader).ConfigureAwait(true);
+                if (
+                    this.localCard is LocalCardSnapshot primedCard
+                    && this.isLoaded
+                    && ReferenceEquals(this.Frame?.Content, this)
+                )
+                {
+                    this.OpenCardPage(primedCard, initialTask: null);
+                }
+
+                return;
+            }
+
+            this.OpenCardPage(this.localCard, initialTask: null);
+        }
+        catch (Exception error)
+        {
+            this.ReportUnexpectedFailure("PIN codes click failed", error);
+        }
+    }
 
     [SuppressMessage(
         "Design",
@@ -210,21 +242,18 @@ internal sealed partial class MainPage : Page
         }
     }
 
-    private void OpenCardPage(
-        LocalCardSnapshot? snapshot,
-        PinCodeTask? initialTask,
-        string? readerOverride = null
-    )
+    private void OpenCardPage(LocalCardSnapshot? snapshot, PinCodeTask? initialTask)
     {
         CardPageNavigation payload = new()
         {
-            Reader = readerOverride ?? snapshot?.Reader ?? this.selectedReader,
+            Reader = snapshot?.Reader ?? this.selectedReader,
             Snapshot = snapshot,
             InitialTask = initialTask,
         };
         _ = this.Frame.Navigate(typeof(CardPage), payload);
     }
 
+#if !DEBUG
     private static string DiagnosticsLabel()
     {
         Version? version = System.Reflection.Assembly.GetExecutingAssembly().GetName().Version;
@@ -232,6 +261,7 @@ internal sealed partial class MainPage : Page
             ? "RefineID"
             : $"RefineID {version.Major}.{version.Minor}.{version.Build}.{version.Revision}";
     }
+#endif
 
     [SuppressMessage(
         "Design",
@@ -250,7 +280,7 @@ internal sealed partial class MainPage : Page
 
             if (this.contactlessReaderWithoutCan is string reader)
             {
-                this.OpenCardPage(snapshot: null, initialTask: null, readerOverride: reader);
+                await this.PromptAccessNumberAsync(reader).ConfigureAwait(true);
                 return;
             }
 
@@ -468,9 +498,12 @@ internal sealed partial class MainPage : Page
             this.remoteHolder = null;
             this.hasPairing = false;
             this.RefreshUi();
-            if (this.isLoaded && ReferenceEquals(this.Frame.Content, this))
+            if (this.isLoaded && ReferenceEquals(this.Frame?.Content, this))
             {
-                if (this.IdentityActionButton.IsEnabled)
+                if (
+                    this.IdentityActionButton.Visibility == Visibility.Visible
+                    && this.IdentityActionButton.IsEnabled
+                )
                 {
                     _ = this.IdentityActionButton.Focus(FocusState.Programmatic);
                 }
@@ -1857,6 +1890,22 @@ internal sealed partial class MainPage : Page
         return this.remoteHolder is not null;
     }
 
+    private void SetIdentityDisplay(string text, Brush? foreground, bool interactive)
+    {
+        this.IdentityLabelText.Text = text;
+        this.IdentityLabelText.Foreground = foreground;
+        this.IdentityLabelText.Visibility = interactive ? Visibility.Collapsed : Visibility.Visible;
+        AutomationProperties.SetName(this.IdentityLabelText, text);
+
+        this.IdentityActionText.Text = text;
+        this.IdentityActionText.Foreground = foreground;
+        this.IdentityActionButton.Visibility = interactive
+            ? Visibility.Visible
+            : Visibility.Collapsed;
+        this.IdentityActionButton.IsEnabled = interactive;
+        AutomationProperties.SetName(this.IdentityActionButton, text);
+    }
+
     private void RefreshUi()
     {
         bool hasStatusMessage =
@@ -1905,41 +1954,42 @@ internal sealed partial class MainPage : Page
             string displayLabel = !string.IsNullOrWhiteSpace(card.Person)
                 ? card.Person
                 : (!string.IsNullOrWhiteSpace(card.Model) ? card.Model : card.Reader);
-            this.IdentityText.Text = displayLabel;
-            this.IdentityText.Foreground = LookupBrush("TextFillColorPrimaryBrush");
-            this.IdentityActionButton.IsEnabled = card.LooksUnactivated;
-            AutomationProperties.SetName(this.IdentityActionButton, displayLabel);
+            this.SetIdentityDisplay(
+                displayLabel,
+                LookupBrush("TextFillColorPrimaryBrush"),
+                interactive: card.LooksUnactivated
+            );
             this.ForgetIdentityButton.Visibility = Visibility.Collapsed;
         }
         else if (this.contactlessReaderWithoutCan is not null)
         {
             string label = Strings.Get("ContactlessAccessNumber");
-            this.IdentityText.Text = label;
-            this.IdentityText.Foreground = LookupBrush(
-                "SystemFillColorCautionBrush",
-                OrangeNoticeBrush
+            this.SetIdentityDisplay(
+                label,
+                LookupBrush("SystemFillColorCautionBrush", OrangeNoticeBrush),
+                interactive: true
             );
-            this.IdentityActionButton.IsEnabled = true;
-            AutomationProperties.SetName(this.IdentityActionButton, label);
             this.ForgetIdentityButton.Visibility = this.hasPairing
                 ? Visibility.Visible
                 : Visibility.Collapsed;
         }
         else if (this.remoteHolder is not null)
         {
-            this.IdentityText.Text = this.remoteHolder;
-            this.IdentityText.Foreground = LookupBrush("TextFillColorPrimaryBrush");
-            this.IdentityActionButton.IsEnabled = false;
-            AutomationProperties.SetName(this.IdentityActionButton, this.remoteHolder);
+            this.SetIdentityDisplay(
+                this.remoteHolder,
+                LookupBrush("TextFillColorPrimaryBrush"),
+                interactive: false
+            );
             this.ForgetIdentityButton.Visibility = Visibility.Visible;
         }
         else
         {
             string label = Strings.Get("ConnectRemoteReader");
-            this.IdentityText.Text = label;
-            this.IdentityText.Foreground = LookupBrush("TextFillColorSecondaryBrush");
-            this.IdentityActionButton.IsEnabled = true;
-            AutomationProperties.SetName(this.IdentityActionButton, label);
+            this.SetIdentityDisplay(
+                label,
+                LookupBrush("TextFillColorSecondaryBrush"),
+                interactive: true
+            );
             this.ForgetIdentityButton.Visibility = this.hasPairing
                 ? Visibility.Visible
                 : Visibility.Collapsed;
