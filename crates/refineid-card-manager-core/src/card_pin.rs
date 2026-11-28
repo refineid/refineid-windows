@@ -36,7 +36,7 @@ use refineid_auth::{
     ActivationCode, ActivationScheme, AuthError, CardPinLengths, CredentialInputError,
     ManageOutcome, Pin1, Pin2, PinChangeRecord, PinLengthRefusal, PinManageOps as _, PinOps as _,
     PinReferenceScheme, PinSlot, PinStatus, Puk, RetryFloorRefusal, UnvalidatedSecret,
-    check_retry_floor, pin_awaits_activation, read_pin_change_record,
+    check_retry_floor_with_scheme, pin_awaits_activation, read_pin_change_record_with_scheme,
 };
 use refineid_cms::identity::SubjectIdentity;
 use refineid_cms::x509::{DateTime, OwnedCert};
@@ -527,12 +527,15 @@ impl From<ReaderPickError> for CardPinError {
 }
 
 /// Map a `refineid-auth` [`AuthError`] into [`CardPinError`].
-fn auth_to_card_pin(e: AuthError<impl fmt::Display>) -> CardPinError {
+pub(crate) fn auth_to_card_pin(e: AuthError<impl fmt::Display>) -> CardPinError {
     match e {
         AuthError::Transport(t) => CardPinError::Transport(format!("{t}")),
         AuthError::Outcome(o) => CardPinError::Transport(format!("{o}")),
         AuthError::Command(c) => CardPinError::Transport(format!("{c}")),
         AuthError::RetryFloor(r) => CardPinError::RetryFloor(r),
+        AuthError::Pin2ChangeRequired => {
+            CardPinError::Transport("Change PIN 2 so you can sign documents.".to_owned())
+        }
         AuthError::PinLength(r) => CardPinError::PinLength(r),
         AuthError::UnsupportedSlot { scheme, slot } => {
             CardPinError::Transport(format!("{slot:?} is not supported under {scheme:?}"))
@@ -540,24 +543,30 @@ fn auth_to_card_pin(e: AuthError<impl fmt::Display>) -> CardPinError {
     }
 }
 
-/// Read the citizen card's PIN-changed record (`DF 2F`), returning
-/// [`PinChangeRecord::Unreadable`] on non-citizen cards (which do not support
-/// the citizen PIN container) or when the card does not report the flag.
+/// Read the card's PIN-changed record (`DF 2F`), returning
+/// [`PinChangeRecord::Unreadable`] when the numbering/slot does not publish
+/// the flag or the card does not report it.
 pub(crate) fn probe_pin_change_record<T: CardTransport>(
     transport: &mut T,
     numbering: PinReferenceScheme,
     slot: PinSlot,
 ) -> PinChangeRecord {
-    if numbering != PinReferenceScheme::Citizen {
+    let supported = match numbering {
+        PinReferenceScheme::Citizen => true,
+        PinReferenceScheme::Estonian => slot == PinSlot::Pin2,
+        PinReferenceScheme::Organizational => false,
+    };
+    if !supported {
         return PinChangeRecord::Unreadable;
     }
-    read_pin_change_record(transport, slot).unwrap_or(PinChangeRecord::Unreadable)
+    read_pin_change_record_with_scheme(transport, numbering, slot)
+        .unwrap_or(PinChangeRecord::Unreadable)
 }
 
 /// Bound card session.
 ///
 /// A long-serial has been bound, and the card's reference numbering
-/// and activation scheme are known.
+/// and optional activation scheme are known.
 /// Activation-state is *not* yet known; downstream
 /// operations must promote this into either
 /// [`ActivationCardContext`] (for `card activate`) or
@@ -574,12 +583,17 @@ pub struct BoundCardSession {
     /// subsequent step re-reads and compares against this value
     /// to detect a card swap.
     pub bound_serial: TokenSerial,
-    /// ATR-classified FINEID card model from the recognised set.
-    pub model: FineidCardModel,
+    /// ATR-classified FINEID card model from the recognised set;
+    /// `None` for organization cards and Estonian eID cards.
+    pub model: Option<FineidCardModel>,
     /// The credential-reference numbering the card answered to.
     pub numbering: PinReferenceScheme,
-    /// The card's activation scheme.
-    pub scheme: ActivationScheme,
+    /// The card's FINEID activation scheme; `None` for cards without
+    /// FINEID factory activation (Estonian eID).
+    pub scheme: Option<ActivationScheme>,
+    /// Optional non-standard qualified-signature application AID discovered on
+    /// an Estonian eID card (when distinct from `PKCS15_AID`).
+    pub qualified_aid: Option<refineid_apdu::Aid>,
 }
 
 impl BoundCardSession {
@@ -617,9 +631,9 @@ impl PinManagementCardContext {
         &self.session.bound_serial
     }
 
-    /// ATR-classified FINEID card model captured at session open.
+    /// ATR-classified FINEID card model captured at session open, if any.
     #[must_use]
-    pub const fn model(&self) -> FineidCardModel {
+    pub const fn model(&self) -> Option<FineidCardModel> {
         self.session.model
     }
 
@@ -629,17 +643,24 @@ impl PinManagementCardContext {
         self.session.numbering
     }
 
-    /// The activation scheme captured at session open.
+    /// The FINEID activation scheme captured at session open, if any.
     #[must_use]
-    pub const fn scheme(&self) -> ActivationScheme {
+    pub const fn scheme(&self) -> Option<ActivationScheme> {
         self.session.scheme
+    }
+
+    /// Optional non-standard qualified-signature application AID discovered on
+    /// an Estonian eID card.
+    #[must_use]
+    pub const fn qualified_aid(&self) -> Option<&refineid_apdu::Aid> {
+        self.session.qualified_aid.as_ref()
     }
 }
 
 /// Open and bind a card session on the picked reader.
 ///
 /// # Errors
-/// - `CardModelNotSupported` -- ATR didn't classify.
+/// - `CardModelNotSupported` -- ATR didn't classify for a citizen FINEID card.
 /// - `CardSerialUnavailable` -- PKCS#15 serial unavailable.
 /// - PC/SC / SELECT / cert-read failures.
 pub fn establish_card_session(
@@ -652,12 +673,13 @@ pub fn establish_card_session(
     } = pick_fineid_reader(&backend, reader_filter)?;
     let mut transport = backend.open_exclusive(&reader_id, ReaderAccessCap::Read)?;
 
-    // ATR classify -- public protocol-level signal; rejects
-    // unrecognised cards before any card-side data read.
+    // ATR classify -- public protocol-level signal for FINEID citizen cards;
+    // organization cards and Estonian eID cards are recognized by reference
+    // numbering.
     let atr = transport
         .atr()
         .map_err(|e| CardPinError::Transport(format!("ATR length: {e}")))?;
-    let model = FineidCardModel::from_atr(&atr).map_err(CardPinError::CardModelNotSupported)?;
+    let classified = FineidCardModel::from_atr(&atr);
 
     transport
         .select_pkcs15_application()
@@ -682,25 +704,65 @@ pub fn establish_card_session(
     let numbering = transport
         .resolve_pin_reference_scheme()
         .map_err(auth_to_card_pin)?;
-    let validity_start = match numbering {
-        PinReferenceScheme::Organizational => None,
+    let model = match (classified, numbering) {
+        (Ok(model), _) => Some(model),
+        (Err(_), PinReferenceScheme::Organizational | PinReferenceScheme::Estonian) => None,
+        (Err(e), PinReferenceScheme::Citizen) => {
+            return Err(CardPinError::CardModelNotSupported(e));
+        }
+    };
+    let scheme = match numbering {
+        PinReferenceScheme::Organizational => activation_scheme_for_card(numbering, None)
+            .ok_or_else(|| {
+                CardPinError::Transport("organization activation scheme unavailable".to_owned())
+            })
+            .map(Some)?,
         PinReferenceScheme::Citizen => {
             let der = transport
                 .read_certificate(CoreCertSlot::Authentication)
                 .map_err(|e| CardPinError::Transport(format!("auth cert read: {e}")))?;
             let cert = OwnedCert::from_der(der.as_bytes())
                 .map_err(|e| CardPinError::Transport(format!("auth cert parse: {e}")))?;
-            Some(cert.view().not_before)
+            let scheme = activation_scheme_for_card(numbering, Some(cert.view().not_before))
+                .ok_or_else(|| {
+                    CardPinError::Transport("auth cert gives no validity start".to_owned())
+                })?;
+            Some(scheme)
         }
-        PinReferenceScheme::Estonian => {
-            return Err(CardPinError::Transport(
-                "non-FINEID PIN reference scheme is not supported by FINEID PIN management"
-                    .to_owned(),
-            ));
-        }
+        PinReferenceScheme::Estonian => None,
     };
-    let scheme = activation_scheme_for_card(numbering, validity_start)
-        .ok_or_else(|| CardPinError::Transport("auth cert gives no validity start".to_owned()))?;
+
+    let qualified_aid = if numbering == PinReferenceScheme::Estonian {
+        let standard_aid = refineid_apdu::Aid::from_slice(refineid_pkcs15::PKCS15_AID)
+            .map_err(|e| CardPinError::Pkcs15Select(format!("{e}")))?;
+        let discovered = match transport.discover_qualified_signature_profile(&standard_aid) {
+            Ok(profile) => Some(profile),
+            Err(err) if is_slot_absent_error(&err) => {
+                match transport.discover_estonian_qualified_signature_profile() {
+                    Ok(profile) => Some(profile),
+                    Err(dir_err) if is_slot_absent_error(&dir_err) => None,
+                    Err(dir_err) => {
+                        return Err(CardPinError::Transport(format!(
+                            "EstEID qualified profile discovery: {dir_err}"
+                        )));
+                    }
+                }
+            }
+            Err(err) => {
+                return Err(CardPinError::Transport(format!(
+                    "EstEID qualified profile discovery: {err}"
+                )));
+            }
+        };
+        transport
+            .select_pkcs15_application()
+            .map_err(|e| CardPinError::Pkcs15Select(format!("{e}")))?;
+        discovered
+            .map(|profile| profile.application_aid().clone())
+            .filter(|aid| aid.as_bytes() != refineid_pkcs15::PKCS15_AID)
+    } else {
+        None
+    };
 
     Ok(BoundCardSession {
         reader_id,
@@ -709,7 +771,55 @@ pub fn establish_card_session(
         model,
         numbering,
         scheme,
+        qualified_aid,
     })
+}
+
+/// Whether a PKCS#15 read error indicates an absent slot or file rather than a
+/// transport or protocol failure.
+const fn is_slot_absent_error<E>(error: &refineid_pkcs15::Pkcs15Error<E>) -> bool {
+    matches!(
+        error,
+        refineid_pkcs15::Pkcs15Error::Status(
+            StatusWord::FileNotFound | StatusWord::ReferenceDataNotFound
+        )
+    )
+}
+
+/// Select the discovered non-standard qualified-signature application AID on
+/// Estonian eID cards before PIN 2 probes and management commands.
+fn select_pin2_application_if_needed<T: CardTransport>(
+    transport: &mut T,
+    ctx: &PinManagementCardContext,
+    slot: PinSlot,
+) -> Result<(), CardPinError> {
+    if ctx.numbering() == PinReferenceScheme::Estonian
+        && slot == PinSlot::Pin2
+        && let Some(aid) = ctx.qualified_aid()
+    {
+        transport
+            .select_application(aid)
+            .map_err(|e| CardPinError::Pkcs15Select(format!("select qualified app: {e}")))?;
+    }
+    Ok(())
+}
+
+/// Restore `PKCS15_AID` before `EF.TokenInfo` re-verification when a distinct
+/// Estonian qualified-signature application was selected for PIN 2 probes.
+fn restore_pkcs15_if_pin2_selected<T: CardTransport>(
+    transport: &mut T,
+    ctx: &PinManagementCardContext,
+    slot: PinSlot,
+) -> Result<(), CardPinError> {
+    if ctx.numbering() == PinReferenceScheme::Estonian
+        && slot == PinSlot::Pin2
+        && ctx.qualified_aid().is_some()
+    {
+        transport
+            .select_pkcs15_application()
+            .map_err(|e| CardPinError::Pkcs15Select(format!("{e}")))?;
+    }
+    Ok(())
 }
 
 /// Read one PIN's counter-safe probes under the session's numbering
@@ -717,12 +827,18 @@ pub fn establish_card_session(
 fn probe_pin_activation<T: CardTransport>(
     transport: &mut T,
     numbering: PinReferenceScheme,
-    scheme: ActivationScheme,
+    scheme: Option<ActivationScheme>,
     slot: PinSlot,
 ) -> (Option<PinStatus>, PinActivation) {
     let status = transport.pin_status_with_scheme(numbering, slot).ok();
+    let Some(activation_scheme) = scheme else {
+        return (status, PinActivation::Activated);
+    };
     let record = probe_pin_change_record(transport, numbering, slot);
-    (status, PinActivation::judge(scheme, record, status))
+    (
+        status,
+        PinActivation::judge(activation_scheme, record, status),
+    )
 }
 
 /// The status of a PIN that does not await its activation, or the
@@ -763,11 +879,6 @@ pub fn change_pin_first(
     let manage_slot = options.credentials.slot();
     let slot = manage_slot.as_pin_slot();
     let numbering = ctx.numbering();
-    if numbering == PinReferenceScheme::Estonian {
-        return Err(CardPinError::Transport(
-            "non-FINEID PIN reference scheme is not supported by FINEID PIN management".to_owned(),
-        ));
-    }
 
     let card = backend.open_exclusive(ctx.reader_id(), ReaderAccessCap::PinSequence)?;
     let outcome = card.pin_sequence(|mut tx| -> Result<ManageOutcome, CardPinError> {
@@ -778,10 +889,14 @@ pub fn change_pin_first(
             .read_card_pin_lengths_with_scheme(numbering)
             .map_err(auth_to_card_pin)?;
 
+        select_pin2_application_if_needed(&mut tx, &ctx, slot)?;
         let status = require_activated(&mut tx, &ctx, manage_slot)?;
-        check_retry_floor(slot.into(), status).map_err(CardPinError::RetryFloor)?;
+        check_retry_floor_with_scheme(slot.into(), status, numbering)
+            .map_err(CardPinError::RetryFloor)?;
 
+        restore_pkcs15_if_pin2_selected(&mut tx, &ctx, slot)?;
         re_verify_session(&mut tx, ctx.bound_serial())?;
+        select_pin2_application_if_needed(&mut tx, &ctx, slot)?;
 
         match options.credentials {
             ChangePinCredentials::Pin1 { current, new } => tx
@@ -811,7 +926,7 @@ pub fn change_pin_first(
 ///
 /// # Errors
 /// PC/SC / PKCS#15 / local-policy / transport failures, and
-/// [`CardPinError::RetryFloor`] for a PUK at two or one tries left or
+/// [`CardPinError::RetryFloor`] for a PUK at one try left or
 /// with a counter the card did not report.
 pub fn unblock_pin_first(
     backend: PcscBackend,
@@ -823,11 +938,6 @@ pub fn unblock_pin_first(
     let reader_name = ctx.reader_id().as_str().to_owned();
     let manage_slot = options.new_pin.slot();
     let numbering = ctx.numbering();
-    if numbering == PinReferenceScheme::Estonian {
-        return Err(CardPinError::Transport(
-            "non-FINEID PIN reference scheme is not supported by FINEID PIN management".to_owned(),
-        ));
-    }
 
     let card = backend.open_exclusive(ctx.reader_id(), ReaderAccessCap::PinSequence)?;
     let outcome = card.pin_sequence(|mut tx| -> Result<ManageOutcome, CardPinError> {
@@ -838,8 +948,11 @@ pub fn unblock_pin_first(
             .read_card_pin_lengths_with_scheme(numbering)
             .map_err(auth_to_card_pin)?;
 
+        select_pin2_application_if_needed(&mut tx, &ctx, manage_slot.as_pin_slot())?;
         require_activated(&mut tx, &ctx, manage_slot)?;
+        restore_pkcs15_if_pin2_selected(&mut tx, &ctx, manage_slot.as_pin_slot())?;
         re_verify_session(&mut tx, ctx.bound_serial())?;
+        select_pin2_application_if_needed(&mut tx, &ctx, manage_slot.as_pin_slot())?;
 
         match options.new_pin {
             UnblockPinTarget::Pin1(new) => tx
@@ -943,21 +1056,23 @@ pub struct ActivationCardContext {
     pub identity: CredentialIdentity,
     /// The credential-reference numbering the card answered to.
     pub numbering: PinReferenceScheme,
-    /// The card's activation scheme.
-    pub scheme: ActivationScheme,
+    /// The card's FINEID activation scheme; `None` for cards without
+    /// FINEID factory activation (Estonian eID).
+    pub scheme: Option<ActivationScheme>,
     /// PKCS#15 EF.TokenInfo serial (long form) captured at
     /// session open.
     pub bound_serial: TokenSerial,
     /// The FINEID card model identified by ATR matching at
-    /// session open, from refineid's recognised set.
-    pub model: FineidCardModel,
+    /// session open, when recognized.
+    pub model: Option<FineidCardModel>,
 }
 
 impl ActivationCardContext {
-    /// Exact activation-code length for the card's scheme.
+    /// Exact activation-code length for the card's FINEID scheme, if any.
     #[must_use]
-    pub const fn expected_activation_pin_length(&self) -> usize {
-        self.scheme.activation_entry_digit_count()
+    pub fn expected_activation_pin_length(&self) -> Option<usize> {
+        self.scheme
+            .map(ActivationScheme::activation_entry_digit_count)
     }
 }
 
@@ -1219,12 +1334,15 @@ pub fn activate_first(
         allow_reactivate,
     } = options;
     let reader_label = ctx.reader_id.as_str().to_owned();
-    if ctx.numbering == PinReferenceScheme::Estonian {
+    let Some(scheme) = ctx
+        .scheme
+        .filter(|_| ctx.numbering != PinReferenceScheme::Estonian)
+    else {
         return Err(CardPinError::Transport(
-            "non-FINEID PIN reference scheme is not supported by FINEID PIN management".to_owned(),
+            "factory activation is not supported on Estonian eID cards".to_owned(),
         ));
-    }
-    let activation_code = ValidatedActivationCode::for_scheme(ctx.scheme, raw_code)?;
+    };
+    let activation_code = ValidatedActivationCode::for_scheme(scheme, raw_code)?;
 
     let card = backend.open_exclusive(&ctx.reader_id, ReaderAccessCap::PinSequence)?;
     let report = card.pin_sequence(|mut tx| -> Result<ActivateReport, CardPinError> {
@@ -1236,8 +1354,8 @@ pub fn activate_first(
             .read_card_pin_lengths_with_scheme(ctx.numbering)
             .map_err(auth_to_card_pin)?;
 
-        let (_, pin1) = probe_pin_activation(&mut tx, ctx.numbering, ctx.scheme, PinSlot::Pin1);
-        let (_, pin2) = probe_pin_activation(&mut tx, ctx.numbering, ctx.scheme, PinSlot::Pin2);
+        let (_, pin1) = probe_pin_activation(&mut tx, ctx.numbering, Some(scheme), PinSlot::Pin1);
+        let (_, pin2) = probe_pin_activation(&mut tx, ctx.numbering, Some(scheme), PinSlot::Pin2);
         let preflight = classify_preflight(pin1, pin2);
 
         if !allow_reactivate && preflight.looks_activated() {
@@ -1409,13 +1527,13 @@ mod activate_tests {
     /// GET DATA instruction byte, odd variant (ISO 7816-4 section 11.4.2; FINEID S1 v4.2 section 3.15.2).
     const GET_DATA_ODD_INS: u8 = 0xCB;
     /// Count of served retry-counter levels in [`SERVED`].
-    const SERVED_COUNT: usize = 3;
-    /// Tries left at which a PIN attempt is served.
-    const SERVED: [u8; SERVED_COUNT] = [5, 4, 3];
-    /// Count of refused retry-counter levels in [`LAST_TWO_TRIES`].
-    const LAST_TWO_TRIES_COUNT: usize = 2;
+    const SERVED_COUNT: usize = 4;
+    /// Tries left at which a PIN attempt is served (1-remaining retry floor).
+    const SERVED: [u8; SERVED_COUNT] = [5, 4, 3, 2];
+    /// Count of refused retry-counter levels in [`LAST_TRY`].
+    const LAST_TRY_COUNT: usize = 1;
     /// Tries left at which an activation code is not presented.
-    const LAST_TWO_TRIES: [u8; LAST_TWO_TRIES_COUNT] = [2, 1];
+    const LAST_TRY: [u8; LAST_TRY_COUNT] = [1];
     /// A full counter.
     const FULL_COUNTER: u8 = 5;
     /// A counter with three tries remaining.
@@ -1596,7 +1714,7 @@ mod activate_tests {
         changed: Option<u8>,
     ) -> PinActivation {
         let mut transport = ProbeTransport::new(status, changed);
-        probe_pin_activation(&mut transport, numbering, scheme, PinSlot::Pin1).1
+        probe_pin_activation(&mut transport, numbering, Some(scheme), PinSlot::Pin1).1
     }
 
     #[test]
@@ -1620,7 +1738,7 @@ mod activate_tests {
     }
 
     #[test]
-    fn preset_pin_activation_is_served_at_five_four_and_three_tries() -> TestResult {
+    fn preset_pin_activation_is_served_above_one_try() -> TestResult {
         for count in SERVED {
             let mut transport = FixedStatusTransport::new(tries(count)?);
             let outcome = setup(
@@ -1638,8 +1756,8 @@ mod activate_tests {
     }
 
     #[test]
-    fn preset_pin_activation_is_refused_at_two_and_one_tries() -> TestResult {
-        for count in LAST_TWO_TRIES {
+    fn preset_pin_activation_is_refused_at_one_try() -> TestResult {
+        for count in LAST_TRY {
             let mut transport = FixedStatusTransport::new(tries(count)?);
             let outcome = setup(
                 &mut transport,
@@ -1744,7 +1862,7 @@ mod activate_tests {
     }
 
     #[test]
-    fn puk_code_activation_is_served_at_five_four_and_three_puk_tries() -> TestResult {
+    fn puk_code_activation_is_served_above_one_puk_try() -> TestResult {
         for count in SERVED {
             let mut transport = FixedStatusTransport::new(tries(count)?);
             let outcome = setup(
@@ -1762,8 +1880,8 @@ mod activate_tests {
     }
 
     #[test]
-    fn puk_code_activation_is_refused_at_two_and_one_puk_tries() -> TestResult {
-        for count in LAST_TWO_TRIES {
+    fn puk_code_activation_is_refused_at_one_puk_try() -> TestResult {
+        for count in LAST_TRY {
             let mut transport = FixedStatusTransport::new(tries(count)?);
             let outcome = setup(
                 &mut transport,
@@ -2029,7 +2147,7 @@ mod activate_tests {
             let _ = probe_pin_activation(
                 &mut transport,
                 numbering,
-                ActivationScheme::ActivationCodeIsPuk,
+                Some(ActivationScheme::ActivationCodeIsPuk),
                 PinSlot::Pin1,
             );
             check_true(
@@ -2126,6 +2244,40 @@ mod activate_tests {
             activation_targets(Activated, Activated, false, false, true).is_err(),
             "reactivation needs at least one PIN",
         )
+    }
+
+    #[test]
+    fn estonian_pin_change_probe_reads_pin2_only() -> TestResult {
+        let mut pin2_transport = ProbeTransport::new(tries(THREE_RETRIES)?, Some(PIN_UNCHANGED));
+        let pin2_record = super::probe_pin_change_record(
+            &mut pin2_transport,
+            PinReferenceScheme::Estonian,
+            PinSlot::Pin2,
+        );
+        check_true(
+            pin2_record == refineid_auth::PinChangeRecord::Unchanged,
+            "EstEID PIN 2 DF 2F == 00 reports Unchanged",
+        )?;
+        check_true(
+            pin2_transport.sent.len() == PROBE_ONLY,
+            "EstEID PIN 2 probe sends GET DATA once",
+        )?;
+
+        let mut pin1_transport = ProbeTransport::new(tries(THREE_RETRIES)?, Some(PIN_UNCHANGED));
+        let pin1_record = super::probe_pin_change_record(
+            &mut pin1_transport,
+            PinReferenceScheme::Estonian,
+            PinSlot::Pin1,
+        );
+        check_true(
+            pin1_record == refineid_auth::PinChangeRecord::Unreadable,
+            "EstEID PIN 1 is not probed for DF 2F",
+        )?;
+        check_true(
+            pin1_transport.sent.is_empty(),
+            "no APDU sent for EstEID PIN 1 DF 2F",
+        )?;
+        Ok(())
     }
 
     #[test]

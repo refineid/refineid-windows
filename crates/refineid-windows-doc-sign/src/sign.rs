@@ -17,31 +17,45 @@ use std::path::PathBuf;
 
 use refineid_doc_sign::cades::SigningTime;
 use refineid_doc_sign::document::Format;
+use refineid_doc_sign::identity::TokenSerial;
 use refineid_doc_sign::pades::{SignatureMetadata, StampLanguage, VisibleSignature};
 use refineid_doc_sign::pin::{PinBytes, PinEntryError, PromptedPin};
 use refineid_doc_sign::remote::PhoneSignOptions;
-use refineid_doc_sign::service::reader::{ReaderSignError, SignOptions};
+pub use refineid_doc_sign::service::reader::ReaderSignError;
+use refineid_doc_sign::service::reader::SignOptions;
 use refineid_doc_sign::service::{
     DEFAULT_TIMESTAMP_AUTHORITY, DocumentRequest, SignErrorKind, SignOutput, SignReport, SignSlot,
     SigningBuild,
 };
 use refineid_doc_sign::signed_name::PendingSignedName;
 use refineid_doc_sign::x509::DateTime;
+use refineid_pace::Can;
 use refineid_pcsc::PcscBackend;
 
 use crate::phone::{PhoneSignFailure, SigningSource};
 
-/// One document to sign, as the user asked for it.
+/// One signing request, as the user asked for it: a single document or an
+/// `ASiC-E` container holding `input` plus `additional_inputs`.
 #[derive(Debug)]
 pub struct DocumentSignRequest {
-    /// The file to sign.
+    /// The primary file to sign.
     pub input: PathBuf,
+    /// Additional files packaged into the same `ASiC-E` container (`PAdES`
+    /// signs one PDF per request).
+    pub additional_inputs: Vec<PathBuf>,
     /// The signed PDF with its seal, or an `ASiC-E` container.
     pub format: Format,
     /// The reason recorded in a PDF signature, when the user gave one.
     pub reason: Option<String>,
     /// The language of the seal on a PDF: the user's interface language.
     pub stamp_language: StampLanguage,
+    /// Exact PC/SC reader filter when targeting a specific local reader.
+    pub reader_filter: Option<String>,
+    /// Stored or prompted CAN for contactless PACE signing.
+    pub can: Option<Can>,
+    /// Card serial displayed to the user, enforced before and inside the PIN
+    /// transaction to prevent card-swap signing.
+    pub expected_serial: Option<TokenSerial>,
 }
 
 /// Why the document was not signed, by the device that was to sign it.
@@ -153,27 +167,28 @@ fn sign_unreported(
 ) -> Result<SignReport, DocumentSignError> {
     crate::http::install();
     let now = refineid_doc_sign::now_date_time();
-    let output = SignOutput::SignedName(PendingSignedName::new(
-        vec![request.input.clone()],
-        request.format,
-        now,
-    ));
+    let mut all_inputs = Vec::with_capacity(1 + request.additional_inputs.len());
+    all_inputs.push(request.input.clone());
+    all_inputs.extend(request.additional_inputs.iter().cloned());
+    let output = SignOutput::SignedName(PendingSignedName::new(all_inputs, request.format, now));
     let anchors = match source {
         SigningSource::Phone(_) => crate::signer_anchors::for_phone(now),
         SigningSource::Reader => crate::signer_anchors::for_card(now),
     };
-    let document = document_request(
+    let mut document = document_request(
         request.format,
         request.reason,
         request.stamp_language,
         signing_time_at(now),
         anchors.ders,
     );
+    document.additional_inputs = request.additional_inputs;
     match source {
         SigningSource::Phone(pair_id) => {
             // The phone takes PIN 2 itself; a PIN typed here is dropped
             // unused and zeroized.
             drop(pin);
+            drop(request.can);
             let mut outcomes = crate::phone::sign(
                 pair_id,
                 vec![PhoneSignOptions {
@@ -198,9 +213,9 @@ fn sign_unreported(
                     output,
                     slot: SignSlot::Qualified,
                     save_cert: None,
-                    reader_filter: None,
-                    can: None,
-                    expected_serial: None,
+                    reader_filter: request.reader_filter,
+                    can: request.can,
+                    expected_serial: request.expected_serial,
                     document: Some(document),
                 },
                 &mut source,

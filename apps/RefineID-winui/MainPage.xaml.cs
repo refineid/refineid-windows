@@ -15,16 +15,29 @@
 namespace RefineID;
 
 using System.Diagnostics.CodeAnalysis;
+using System.IO;
 using System.Linq;
+using System.Runtime.InteropServices;
+using System.Text;
 using System.Text.Json;
+using Microsoft.UI;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media;
+using Windows.ApplicationModel.DataTransfer;
+using Windows.Storage;
+using Windows.Storage.Pickers;
+using Windows.UI;
+using WinRT.Interop;
 
 /// <summary>
-/// The requester main screen: Document, Card, and Identity, mirroring the
-/// mobile app. Remote Card and Connect Remote Reader drive the RAPP pairing
-/// ceremony and a public card read; no credential is ever handled here.
+/// The macOS-aligned single-window main screen: rounded status/identity row
+/// with the PIN Codes / Remote Access button box, EstEID 2025 initial PIN 2
+/// notice, multi-file drag-and-drop pile with PDF/ASiC-E selection, centered
+/// Verify… and Sign… actions, and a modal Signature PIN 2 prompt bound to the
+/// displayed card and document batch.
 /// </summary>
 [SuppressMessage(
     "Performance",
@@ -33,51 +46,44 @@ using Microsoft.UI.Xaml.Controls;
 )]
 internal sealed partial class MainPage : Page
 {
+    private const int DefaultEstonianPin2MinLength = 5;
+    private const int DefaultFineidPin2MinLength = 6;
+    private const int DefaultPin2MaxLength = 12;
+    private const int OutcomeAutoClearSeconds = 3;
+
     /// <summary>Pairing-state poll cadence.</summary>
     private static readonly TimeSpan PollInterval = TimeSpan.FromMilliseconds(700);
 
+    /// <summary>How long a card that could not be read is left alone.</summary>
+    private static readonly TimeSpan RetryInterval = TimeSpan.FromSeconds(30);
+
+    private static readonly SolidColorBrush OrangeNoticeBrush = new(
+        Color.FromArgb(0xFF, 0xD9, 0x77, 0x06)
+    );
+
     private readonly DispatcherQueue dispatcher;
     private readonly DispatcherTimer cardPollTimer;
+    private readonly List<string> queuedDocuments = [];
+
+    private LocalCardSnapshot? localCard;
     private string? remoteHolder;
-
-    /// <summary>Whether the card in a local reader can sign.</summary>
-    private bool localCardSigns;
-
-    /// <summary>
-    /// The reader whose card sits on the contactless antenna without a
-    /// stored access number, so the identity row leads to the entry that
-    /// proves and stores it; null otherwise.
-    /// </summary>
     private string? contactlessReaderWithoutCan;
-
-    /// <summary>Whether the device holds a pairing, read or not.</summary>
     private bool hasPairing;
     private string? selectedReader;
     private bool started;
-
-    /// <summary>The readers holding a card at the last inspection.</summary>
-    private IReadOnlyList<string>? inspectedReaders;
-
-    /// <summary>
-    /// When a card the last inspection could not read is tried again
-    /// unprompted: a card busy with a browser or a tool comes back on its
-    /// own, without a reinsert and without a refusal every tick.
-    /// </summary>
-    private DateTimeOffset? retryAt;
-
-    /// <summary>How long a card that could not be read is left alone.</summary>
-    private static readonly TimeSpan RetryInterval = TimeSpan.FromSeconds(30);
-    private bool checkingLocalCard;
-
-    /// <summary>
-    /// The serial of the last unactivated card seen, so the PIN page opens
-    /// once per card and a return to this page does not open it again.
-    /// Forgotten when no reader holds a card or the card cannot be read.
-    /// </summary>
-    private string? unactivatedSerial;
-
-    /// <summary>Whether the pairing dialog is open over this page.</summary>
+    private bool updatingReaders;
+    private bool updatingFormat;
+    private bool documentBusy;
     private bool pairing;
+    private bool checkingLocalCard;
+    private IReadOnlyList<string>? inspectedReaders;
+    private DateTimeOffset? retryAt;
+    private string? autoOpenedCardKey;
+    private DocumentFormat selectedFormat = DocumentFormat.Pades;
+    private ulong batchRevision;
+    private string? pendingFailure;
+    private string? pendingOutcome;
+    private CancellationTokenSource? outcomeClearCts;
 
     public MainPage()
     {
@@ -85,30 +91,21 @@ internal sealed partial class MainPage : Page
         this.dispatcher = DispatcherQueue.GetForCurrentThread();
         this.cardPollTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
         this.cardPollTimer.Tick += (s, e) => this.CheckLocalCard();
-        // Wired here on purpose: a Click attribute on the toolkit's
-        // SettingsCard in the page markup makes the page fail to load.
-        this.PersonCard.Click += this.ConnectRemoteReader_Click;
         this.DiagnosticsText.Text = DiagnosticsLabel();
 #if DEBUG
         this.DiagnosticsText.Tapped += (sender, args) => DevErrorWindow.ShowWindow();
 #endif
         this.Loaded += this.OnLoaded;
         this.Unloaded += this.OnUnloaded;
+        this.RefreshUi();
     }
 
 #if DEBUG
-    /// <summary>Debug-only launch flag that opens pairing on launch.</summary>
     private const string AutoPairArgument = "--pair";
 #endif
 
-    /// <summary>
-    /// Runs on every return to this page (it is cached across navigation to
-    /// the settings page); the once-per-run work is guarded.
-    /// </summary>
     private async void OnLoaded(object sender, RoutedEventArgs args)
     {
-        // The PIN page may have changed the card, so the card is inspected
-        // again on every arrival, not only when the reader list changes.
         this.inspectedReaders = null;
         if (this.started)
         {
@@ -118,8 +115,6 @@ internal sealed partial class MainPage : Page
         }
 
         this.started = true;
-        // The first check decides which page opens; this one stays hidden
-        // until it has, and stays hidden when the card led elsewhere.
         await this.CheckLocalCardAsync().ConfigureAwait(true);
         if (ReferenceEquals(this.Frame.Content, this))
         {
@@ -127,8 +122,6 @@ internal sealed partial class MainPage : Page
         }
 
         this.cardPollTimer.Start();
-        // Once per run: disable the inbound rule earlier releases opened for
-        // the phone, when that needs no administrator rights.
         _ = Task.Run(FirewallService.DisableLegacyRule);
         this.ShowDriverLaneHintIfNeeded();
         bool quiet = true;
@@ -141,10 +134,12 @@ internal sealed partial class MainPage : Page
         await this.RunRemoteCardAsync(quiet).ConfigureAwait(true);
     }
 
-    /// <summary>The settings page polls the readers itself while it is shown.</summary>
-    private void OnUnloaded(object sender, RoutedEventArgs args) => this.cardPollTimer.Stop();
+    private void OnUnloaded(object sender, RoutedEventArgs args)
+    {
+        this.cardPollTimer.Stop();
+        this.CancelOutcomeAutoClear();
+    }
 
-    /// <summary>A return to this page shows it at once; only the first arrival waits.</summary>
     protected override void OnNavigatedTo(Microsoft.UI.Xaml.Navigation.NavigationEventArgs args)
     {
         base.OnNavigatedTo(args);
@@ -155,13 +150,25 @@ internal sealed partial class MainPage : Page
     }
 
     private void Pins_Click(object sender, RoutedEventArgs args) =>
-        this.Frame.Navigate(typeof(CardPage));
+        this.OpenCardPage(this.localCard, initialTask: null);
 
-    private void Verify_Click(object sender, RoutedEventArgs args) =>
-        this.Frame.Navigate(typeof(DocumentPage), DocumentMode.Verify);
+    private async void RemoteAccess_Click(object sender, RoutedEventArgs args) =>
+        await this.PairAndReadAsync().ConfigureAwait(true);
 
-    private void Sign_Click(object sender, RoutedEventArgs args) =>
-        this.Frame.Navigate(typeof(DocumentPage), DocumentMode.Sign);
+    private void OpenCardPage(
+        LocalCardSnapshot? snapshot,
+        PinCodeTask? initialTask,
+        string? readerOverride = null
+    )
+    {
+        CardPageNavigation payload = new()
+        {
+            Reader = readerOverride ?? snapshot?.Reader ?? this.selectedReader,
+            Snapshot = snapshot,
+            InitialTask = initialTask,
+        };
+        _ = this.Frame.Navigate(typeof(CardPage), payload);
+    }
 
     private static string DiagnosticsLabel()
     {
@@ -171,29 +178,35 @@ internal sealed partial class MainPage : Page
             : $"RefineID {version.Major}.{version.Minor}.{version.Build}.{version.Revision}";
     }
 
-    /// <summary>
-    /// The button stays only while no read through the stored pairing has
-    /// succeeded, so pressing it pairs afresh: a new pairing replaces the
-    /// stored one, which is the only way out when the phone forgot it.
-    /// </summary>
-    private async void ConnectRemoteReader_Click(object sender, RoutedEventArgs args)
+    private async void IdentityAction_Click(object sender, RoutedEventArgs args)
     {
         if (this.contactlessReaderWithoutCan is string reader)
         {
-            // The PIN page's contactless entry proves the access number and
-            // stores it; the card reads on the return here.
-            this.Frame.Navigate(typeof(CardPage), reader);
+            this.OpenCardPage(snapshot: null, initialTask: null, readerOverride: reader);
             return;
         }
 
         await this.PairAndReadAsync().ConfigureAwait(true);
     }
 
-    /// <summary>
-    /// Reads the card through the pairing this device already holds. On
-    /// launch the read is quiet: a phone that is not around is not an error
-    /// worth a notice.
-    /// </summary>
+    private async void ReaderSelectorBox_SelectionChanged(
+        object sender,
+        SelectionChangedEventArgs args
+    )
+    {
+        if (this.updatingReaders || this.documentBusy)
+        {
+            return;
+        }
+
+        if (this.ReaderSelectorBox.SelectedItem is string reader)
+        {
+            this.selectedReader = reader;
+            this.inspectedReaders = null;
+            await this.CheckLocalCardAsync().ConfigureAwait(true);
+        }
+    }
+
     private async Task RunRemoteCardAsync(bool quiet)
     {
         ulong handle;
@@ -214,21 +227,24 @@ internal sealed partial class MainPage : Page
         {
             if (!quiet)
             {
-                this.ShowError(error.Message);
+                this.ShowStatusError(error.Message);
             }
 
             return;
         }
 
-        // The pairing exists, so forgetting it is an action even before a
-        // read has succeeded.
         this.hasPairing = true;
-        this.ForgetIdentityButton.Visibility = Visibility.Visible;
+        this.RefreshUi();
         await this.ReadPairedCardAsync(handle, quiet).ConfigureAwait(true);
     }
 
     private async Task PairAndReadAsync()
     {
+        if (this.pairing)
+        {
+            return;
+        }
+
         var dialog = new PairingDialog(this.dispatcher, PollInterval) { XamlRoot = this.XamlRoot };
         this.pairing = true;
         try
@@ -243,14 +259,13 @@ internal sealed partial class MainPage : Page
         if (dialog.PairedHandle is ulong pairedHandle)
         {
             this.hasPairing = true;
-            this.ForgetIdentityButton.Visibility = Visibility.Visible;
+            this.RefreshUi();
             await this.ReadPairedCardAsync(pairedHandle, quiet: false).ConfigureAwait(true);
         }
     }
 
     private async Task ReadPairedCardAsync(ulong handle, bool quiet)
     {
-        // A quiet read runs behind the screen; only a requested read blocks it.
         if (!quiet)
         {
             this.SetBusy(true);
@@ -261,23 +276,19 @@ internal sealed partial class MainPage : Page
             CardReading reading = await Task.Run(() => NativeRappService.ReadCard(handle))
                 .ConfigureAwait(true);
 
-            string holder = reading.Identity.DisplayName;
-            this.remoteHolder = holder;
-            this.ShowHolder(holder);
-            // The phone's card signs, whatever the local reader holds.
-            this.RefreshSignEntry();
+            this.remoteHolder = reading.Identity.DisplayName;
             this.StatusInfoBar.IsOpen = false;
+            this.RefreshUi();
         }
         catch (NativeRappException error) when (error.Code == "no_pairing")
         {
-            // The phone is absent: the row already shows the card or the
-            // way to connect one, and absence itself is not shown.
+            // Absent phone is not shown as an error.
         }
         catch (NativeRappException error)
         {
             if (!quiet)
             {
-                this.ShowError(error.Message);
+                this.ShowStatusError(error.Message);
             }
         }
         finally
@@ -287,11 +298,6 @@ internal sealed partial class MainPage : Page
         }
     }
 
-    /// <summary>
-    /// The click forgets at once. The button is disabled while the forget
-    /// runs: the busy overlay stops a second click, and this stops a
-    /// repeated key press from starting a second forget.
-    /// </summary>
     private async void ForgetIdentity_Click(object sender, RoutedEventArgs args)
     {
         this.ForgetIdentityButton.IsEnabled = false;
@@ -305,12 +311,6 @@ internal sealed partial class MainPage : Page
         }
     }
 
-    /// <summary>
-    /// Forgets the stored pairing. The native call forgets it at once and
-    /// tells the phone in one bounded attempt on a thread of its own; it
-    /// reads the protected store, so it runs off the UI thread behind the
-    /// busy overlay.
-    /// </summary>
     private async Task ForgetIdentityAsync()
     {
         this.SetBusy(true);
@@ -320,15 +320,11 @@ internal sealed partial class MainPage : Page
             this.StatusInfoBar.IsOpen = false;
             this.remoteHolder = null;
             this.hasPairing = false;
-            this.ForgetIdentityButton.Visibility = Visibility.Collapsed;
-            this.ShowNoHolder();
-            this.RefreshSignEntry();
-            // The focused button is gone; keyboard focus moves to the row.
-            _ = this.PersonCard.Focus(FocusState.Programmatic);
+            this.RefreshUi();
         }
         catch (NativeRappException error)
         {
-            this.ShowError(error.Message);
+            this.ShowStatusError(error.Message);
             return;
         }
         finally
@@ -346,20 +342,15 @@ internal sealed partial class MainPage : Page
 
         if (support.State == "driver_not_installed")
         {
-            this.ShowStatus(InfoBarSeverity.Informational, Strings.Get("DriverLaneHint"));
+            this.ShowInfoBar(InfoBarSeverity.Informational, Strings.Get("DriverLaneHint"));
         }
     }
 
-    /// <summary>
-    /// A tick lists the readers holding a card, which touches no card; the
-    /// card is inspected only when that list changes, so an idle window
-    /// leaves the reader alone.
-    /// </summary>
     private async void CheckLocalCard() => await this.CheckLocalCardAsync().ConfigureAwait(true);
 
     private async Task CheckLocalCardAsync()
     {
-        if (this.checkingLocalCard)
+        if (this.checkingLocalCard || this.documentBusy)
         {
             return;
         }
@@ -385,9 +376,11 @@ internal sealed partial class MainPage : Page
         catch (NativeRappException)
         {
             this.inspectedReaders = null;
-            this.unactivatedSerial = null;
-            this.PinsCard.Visibility = Visibility.Collapsed;
-            this.UpdateLocalCardDisconnected();
+            this.autoOpenedCardKey = null;
+            this.localCard = null;
+            this.contactlessReaderWithoutCan = null;
+            this.UpdateReaderSelector([]);
+            this.RefreshUi();
             return;
         }
 
@@ -401,24 +394,16 @@ internal sealed partial class MainPage : Page
         }
 
         this.retryAt = null;
-
-        // The PIN page works on a reader attached to this computer, with or
-        // without a card in it, so the entry follows the reader list alone.
-        this.PinsCard.Visibility = readers.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
         if (readers.Count == 0)
         {
-            this.unactivatedSerial = null;
+            this.autoOpenedCardKey = null;
         }
 
-        // Recorded once the inspection is done, so a failed one is tried
-        // again on the next tick.
         this.inspectedReaders = null;
-
         string? targetReader = null;
         string? promptReader = null;
         try
         {
-            // Prefer the last selected reader if still present.
             if (this.selectedReader is not null)
             {
                 targetReader = readers.FirstOrDefault(r =>
@@ -438,6 +423,8 @@ internal sealed partial class MainPage : Page
                     ) ?? readers[0];
             }
 
+            this.UpdateReaderSelector(readers, targetReader);
+
             if (targetReader is not null)
             {
                 LocalCardSnapshot snapshot = await Task.Run(() =>
@@ -445,42 +432,46 @@ internal sealed partial class MainPage : Page
                     )
                     .ConfigureAwait(true);
                 this.selectedReader = targetReader;
-                this.UpdateLocalCardUi(snapshot);
+                this.contactlessReaderWithoutCan = null;
+                this.localCard = snapshot;
                 this.inspectedReaders = readers;
+                this.RefreshUi();
+                this.AutoOpenPinCodesIfNeeded(snapshot);
                 return;
             }
 
-            this.UpdateLocalCardDisconnected();
+            this.localCard = null;
+            this.contactlessReaderWithoutCan = null;
             this.inspectedReaders = readers;
+            this.RefreshUi();
         }
         catch (NativeRappException error)
             when (error.Code == "access_number_required" && targetReader is not null)
         {
-            // A card on the contactless antenna, not yet primed on this
-            // computer: the row leads to the entry that primes it, and the
-            // reader list is recorded so the card is not asked again until
-            // something changes or the PIN page returns.
-            this.unactivatedSerial = null;
-            this.ShowAccessNumberNeeded(targetReader);
+            this.autoOpenedCardKey = null;
+            this.localCard = null;
+            this.contactlessReaderWithoutCan = targetReader;
             this.inspectedReaders = readers;
+            this.RefreshUi();
             promptReader = targetReader;
         }
         catch (NativeRappException)
         {
-            // A card that cannot be read now is asked again when the
-            // reader list changes, as when it is lifted and put back, or
-            // after a while on its own; not every tick.
-            this.unactivatedSerial = null;
-            this.UpdateLocalCardDisconnected();
+            this.autoOpenedCardKey = null;
+            this.localCard = null;
+            this.contactlessReaderWithoutCan = null;
             this.inspectedReaders = readers;
             this.retryAt = DateTimeOffset.UtcNow + RetryInterval;
+            this.RefreshUi();
         }
         catch (JsonException)
         {
-            this.unactivatedSerial = null;
-            this.UpdateLocalCardDisconnected();
+            this.autoOpenedCardKey = null;
+            this.localCard = null;
+            this.contactlessReaderWithoutCan = null;
             this.inspectedReaders = readers;
             this.retryAt = DateTimeOffset.UtcNow + RetryInterval;
+            this.RefreshUi();
         }
 
         if (promptReader is string reader)
@@ -489,12 +480,75 @@ internal sealed partial class MainPage : Page
         }
     }
 
-    /// <summary>
-    /// Asks for the card's access number as soon as a contactless card is
-    /// seen without one, while this page is the one shown and no dialog
-    /// is open over it. A proved number has the card read at once; a
-    /// cancelled ask leaves the identity row as the way back in.
-    /// </summary>
+    private void UpdateReaderSelector(IReadOnlyList<string> readers, string? activeReader = null)
+    {
+        this.updatingReaders = true;
+        try
+        {
+            this.ReaderSelectorBox.ItemsSource = readers;
+            this.ReaderSelectorBox.SelectedItem = activeReader;
+            this.ReaderSelectorBox.Visibility =
+                readers.Count > 1 ? Visibility.Visible : Visibility.Collapsed;
+        }
+        finally
+        {
+            this.updatingReaders = false;
+        }
+    }
+
+    private void AutoOpenPinCodesIfNeeded(LocalCardSnapshot snapshot)
+    {
+        if (!snapshot.OpensPinCodesAutomatically)
+        {
+            return;
+        }
+
+        string? key = snapshot.IdentityKey;
+        if (key is null)
+        {
+            return;
+        }
+
+        bool firstSight = !string.Equals(key, this.autoOpenedCardKey, StringComparison.Ordinal);
+        this.autoOpenedCardKey = key;
+        if (firstSight && !this.pairing && ReferenceEquals(this.Frame.Content, this))
+        {
+            this.OpenCardPage(snapshot, PreferredTaskFor(snapshot));
+        }
+    }
+
+    private static PinCodeTask? PreferredTaskFor(LocalCardSnapshot snapshot)
+    {
+        if (snapshot.LooksUnactivated)
+        {
+            return null;
+        }
+
+        if (snapshot.PukOnLastTry)
+        {
+            if (snapshot.Pin2RequiresChangeBeforeSigning && snapshot.CanChangePin2)
+            {
+                return PinCodeTask.ChangePin2;
+            }
+
+            return snapshot.CanChangePin1 ? PinCodeTask.ChangePin1 : null;
+        }
+
+        if (snapshot.Pin2BelowFloor)
+        {
+            return PinCodeTask.ResetPin2;
+        }
+
+        if (snapshot.Pin1BelowFloor)
+        {
+            return PinCodeTask.ResetPin1;
+        }
+
+        return snapshot.Pin2RequiresChangeBeforeSigning
+            ? PinCodeTask.ChangePin2
+            : PinCodeTask.ChangePin1;
+    }
+
     private async Task PromptAccessNumberAsync(string reader)
     {
         if (this.pairing || !ReferenceEquals(this.Frame.Content, this))
@@ -520,107 +574,838 @@ internal sealed partial class MainPage : Page
         }
     }
 
-    private void UpdateLocalCardUi(LocalCardSnapshot snapshot)
+    // ---- Document drag/drop, pile management, verification, and signing ----
+
+    private void DocumentDropBox_DragOver(object sender, DragEventArgs args)
     {
-        // A card that still waits for its activation cannot sign or
-        // authenticate, so the activation flow opens on the PIN page the
-        // first time the card is seen, while this page is the one shown and
-        // no pairing dialog is open over it. A card first seen from another
-        // page is remembered too, so a return here does not send the holder
-        // back to the page they just left.
-        // A card that waits for its activation cannot sign.
-        this.localCardSigns = !snapshot.LooksUnactivated;
-        this.RefreshSignEntry();
-        if (snapshot.LooksUnactivated)
+        if (!this.documentBusy && args.DataView.Contains(StandardDataFormats.StorageItems))
         {
-            bool firstSight = !string.Equals(
-                snapshot.Serial,
-                this.unactivatedSerial,
-                StringComparison.Ordinal
-            );
-            this.unactivatedSerial = snapshot.Serial;
-            if (firstSight && !this.pairing && ReferenceEquals(this.Frame.Content, this))
+            args.AcceptedOperation = DataPackageOperation.Copy;
+            this.DocumentDropBox.BorderBrush = LookupBrush("AccentFillColorDefaultBrush");
+            this.DocumentDropBox.BorderThickness = new Thickness(2);
+        }
+    }
+
+    private void DocumentDropBox_DragLeave(object sender, DragEventArgs args)
+    {
+        this.ResetDropOutline();
+    }
+
+    private async void DocumentDropBox_Drop(object sender, DragEventArgs args)
+    {
+        this.ResetDropOutline();
+        if (this.documentBusy || !args.DataView.Contains(StandardDataFormats.StorageItems))
+        {
+            return;
+        }
+
+        IReadOnlyList<IStorageItem> items = await args.DataView.GetStorageItemsAsync();
+        List<string> paths = [];
+        foreach (IStorageItem item in items)
+        {
+            if (item is StorageFile file && !string.IsNullOrEmpty(file.Path))
             {
-                this.Frame.Navigate(typeof(CardPage), snapshot);
+                paths.Add(file.Path);
             }
         }
 
-        if (!string.IsNullOrWhiteSpace(snapshot.Person))
+        this.AddDocuments(paths);
+    }
+
+    private void ResetDropOutline()
+    {
+        this.DocumentDropBox.BorderBrush = LookupBrush("ControlStrokeColorDefaultBrush");
+        this.DocumentDropBox.BorderThickness = new Thickness(1);
+    }
+
+    private async void ChooseDocuments_Click(object sender, RoutedEventArgs args)
+    {
+        if (this.documentBusy || App.MainWindow is not Window window)
         {
-            this.ShowHolder(snapshot.Person);
-            this.ForgetIdentityButton.Visibility = Visibility.Collapsed;
+            return;
         }
-        else if (this.remoteHolder is null)
+
+        FileOpenPicker picker = new()
         {
-            this.ShowNoHolder();
-            this.ForgetIdentityButton.Visibility = this.ForgetVisibility();
+            SuggestedStartLocation = PickerLocationId.DocumentsLibrary,
+        };
+        picker.FileTypeFilter.Add("*");
+
+        IReadOnlyList<StorageFile> files;
+        try
+        {
+            InitializeWithWindow.Initialize(picker, WindowNative.GetWindowHandle(window));
+            files = await picker.PickMultipleFilesAsync();
+        }
+        catch (Exception error) when (error is COMException or InvalidOperationException)
+        {
+#if DEBUG
+            DevErrorLog.Report("file chooser not opened", error);
+#endif
+            this.ShowStatusError(Strings.Get("FileChooserNotOpened"));
+            return;
+        }
+
+        if (files is { Count: > 0 })
+        {
+            this.AddDocuments(files.Select(file => file.Path).Where(path => path.Length > 0));
         }
     }
 
-    private void UpdateLocalCardDisconnected()
+    private void ClearDocuments_Click(object sender, RoutedEventArgs args)
     {
-        this.localCardSigns = false;
-        if (this.remoteHolder is null)
+        if (this.documentBusy || this.queuedDocuments.Count == 0)
         {
-            this.ShowNoHolder();
-            this.ForgetIdentityButton.Visibility = this.ForgetVisibility();
+            return;
+        }
+
+        this.queuedDocuments.Clear();
+        this.selectedFormat = DocumentFormat.Pades;
+        this.batchRevision++;
+        this.RebuildDocumentPile();
+        this.RefreshUi();
+    }
+
+    private void FormatRadio_Checked(object sender, RoutedEventArgs args)
+    {
+        if (this.updatingFormat)
+        {
+            return;
+        }
+
+        DocumentFormat next =
+            this.FormatAsicERadio.IsChecked == true ? DocumentFormat.AsicE : DocumentFormat.Pades;
+        if (this.AllQueuedArePdfs() && this.selectedFormat != next)
+        {
+            this.selectedFormat = next;
+            this.batchRevision++;
+        }
+    }
+
+    private void AddDocuments(IEnumerable<string> paths)
+    {
+        bool changed = false;
+        foreach (string path in paths)
+        {
+            if (!this.queuedDocuments.Contains(path, StringComparer.OrdinalIgnoreCase))
+            {
+                this.queuedDocuments.Add(path);
+                changed = true;
+            }
+        }
+
+        if (!changed)
+        {
+            return;
+        }
+
+        this.selectedFormat = this.AllQueuedArePdfs() ? DocumentFormat.Pades : DocumentFormat.AsicE;
+        this.batchRevision++;
+        this.RebuildDocumentPile();
+        this.RefreshUi();
+    }
+
+    private void RemoveDocument(string path)
+    {
+        if (this.documentBusy)
+        {
+            return;
+        }
+
+        int removed = this.queuedDocuments.RemoveAll(item =>
+            string.Equals(item, path, StringComparison.OrdinalIgnoreCase)
+        );
+        if (removed == 0)
+        {
+            return;
+        }
+
+        this.selectedFormat = this.AllQueuedArePdfs() ? DocumentFormat.Pades : DocumentFormat.AsicE;
+        this.batchRevision++;
+        this.RebuildDocumentPile();
+        this.RefreshUi();
+    }
+
+    private bool AllQueuedArePdfs() =>
+        this.queuedDocuments.Count > 0 && this.queuedDocuments.All(IsPdfPath);
+
+    private static bool IsPdfPath(string path) =>
+        string.Equals(Path.GetExtension(path), ".pdf", StringComparison.OrdinalIgnoreCase);
+
+    private void RebuildDocumentPile()
+    {
+        this.DocumentPileList.Children.Clear();
+        foreach (string path in this.queuedDocuments)
+        {
+            string fileName = Path.GetFileName(path);
+            if (string.IsNullOrEmpty(fileName))
+            {
+                fileName = path;
+            }
+
+            Grid row = new() { ColumnSpacing = 8 };
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            row.ColumnDefinitions.Add(
+                new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) }
+            );
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            FontIcon icon = new()
+            {
+                Glyph = "\uE8A5",
+                FontSize = 14,
+                VerticalAlignment = VerticalAlignment.Center,
+                Foreground = LookupBrush("TextFillColorSecondaryBrush"),
+            };
+            TextBlock label = new()
+            {
+                Text = fileName,
+                VerticalAlignment = VerticalAlignment.Center,
+                TextTrimming = TextTrimming.CharacterEllipsis,
+            };
+            ToolTipService.SetToolTip(label, path);
+            Grid.SetColumn(label, 1);
+
+            Button removeButton = new()
+            {
+                Padding = new Thickness(4),
+                Background = new SolidColorBrush(Colors.Transparent),
+                BorderThickness = new Thickness(0),
+                VerticalAlignment = VerticalAlignment.Center,
+                Content = new FontIcon { Glyph = "\uE711", FontSize = 12 },
+            };
+            string removeLabel = Strings.Format("RemoveDocumentFormat", fileName);
+            AutomationProperties.SetName(removeButton, removeLabel);
+            ToolTipService.SetToolTip(removeButton, removeLabel);
+            string capturedPath = path;
+            removeButton.Click += (s, e) => this.RemoveDocument(capturedPath);
+            Grid.SetColumn(removeButton, 2);
+
+            row.Children.Add(icon);
+            row.Children.Add(label);
+            row.Children.Add(removeButton);
+            this.DocumentPileList.Children.Add(row);
+        }
+    }
+
+    [SuppressMessage(
+        "Design",
+        "CA1031:Do not catch general exception types",
+        Justification = "An exception leaving an async void click handler terminates the process; errors are surfaced in the status bar."
+    )]
+    private async void VerifyDocuments_Click(object sender, RoutedEventArgs args)
+    {
+        if (this.documentBusy || this.queuedDocuments.Count == 0)
+        {
+            return;
+        }
+
+        string[] targets = [.. this.queuedDocuments];
+        this.documentBusy = true;
+        this.pendingFailure = null;
+        this.pendingOutcome = null;
+        this.CancelOutcomeAutoClear();
+        this.ShowStatusProgress(Strings.Get("VerifyingDocuments"));
+        this.RefreshUi();
+
+        StringBuilder reportBuilder = new();
+        bool allValid = true;
+        try
+        {
+            foreach (string path in targets)
+            {
+                ContainerVerifyReport report = await Task.Run(() =>
+                        LocalCardService.VerifyContainer(path)
+                    )
+                    .ConfigureAwait(true);
+                string verdictLabel = report.Verdict switch
+                {
+                    "valid" => Strings.Get("SignatureValid"),
+                    "indeterminate" => Strings.Get("SignatureIndeterminate"),
+                    _ => Strings.Get("SignatureInvalid"),
+                };
+                if (!string.Equals(report.Verdict, "valid", StringComparison.Ordinal))
+                {
+                    allValid = false;
+                }
+
+                if (reportBuilder.Length > 0)
+                {
+                    _ = reportBuilder.Append("\n\n");
+                }
+
+                _ = reportBuilder.Append(report.Container);
+                _ = reportBuilder.Append(" — ");
+                _ = reportBuilder.AppendLine(verdictLabel);
+                _ = reportBuilder.Append(report.Report);
+            }
+        }
+        catch (NativeRappException error)
+        {
+            this.documentBusy = false;
+            this.ShowStatusError(error.Message);
+            this.RefreshUi();
+            return;
+        }
+        catch (JsonException)
+        {
+            this.documentBusy = false;
+            this.ShowStatusError(Strings.Get("CardServiceResponseUnreadable"));
+            this.RefreshUi();
+            return;
+        }
+        catch (Exception error)
+        {
+#if DEBUG
+            DevErrorLog.Report("verify documents failed", error);
+#endif
+            this.documentBusy = false;
+            this.ShowStatusError(error.Message);
+            this.RefreshUi();
+            return;
+        }
+
+        this.documentBusy = false;
+        this.RefreshUi();
+        await this.ShowVerificationDialogAsync(reportBuilder.ToString(), allValid)
+            .ConfigureAwait(true);
+    }
+
+    private async Task ShowVerificationDialogAsync(string reportText, bool allValid)
+    {
+        ScrollViewer viewer = new()
+        {
+            MaxHeight = 360,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            Content = new TextBlock
+            {
+                Text = reportText,
+                FontFamily = new FontFamily("Consolas"),
+                IsTextSelectionEnabled = true,
+                TextWrapping = TextWrapping.Wrap,
+            },
+        };
+        ContentDialog dialog = new()
+        {
+            Title = allValid ? Strings.Get("SignatureValid") : Strings.Get("DocumentVerifyTitle"),
+            Content = viewer,
+            CloseButtonText = Strings.Get("OkAction"),
+            XamlRoot = this.XamlRoot,
+        };
+        _ = await dialog.ShowAsync();
+    }
+
+    [SuppressMessage(
+        "Design",
+        "CA1031:Do not catch general exception types",
+        Justification = "An exception leaving an async void click handler terminates the process; errors are surfaced in the status bar."
+    )]
+    private async void SignDocuments_Click(object sender, RoutedEventArgs args)
+    {
+        if (this.documentBusy || this.queuedDocuments.Count == 0 || !this.CanSignNow())
+        {
+            return;
+        }
+
+        LocalCardSnapshot? signingCard = this.localCard;
+        bool useLocalCard = signingCard is not null;
+        string? boundReader = signingCard?.Reader;
+        string? boundSerial = signingCard?.Serial;
+        ulong capturedRevision = this.batchRevision;
+        DocumentFormat format = this.AllQueuedArePdfs()
+            ? this.selectedFormat
+            : DocumentFormat.AsicE;
+        string[] targets = [.. this.queuedDocuments];
+
+        if (useLocalCard && string.IsNullOrEmpty(boundSerial))
+        {
+            this.ShowStatusError(Strings.Get("CardChangedDuringPrompt"));
+            this.RefreshUi();
+            return;
+        }
+
+        string? enteredPin = null;
+        if (useLocalCard)
+        {
+            enteredPin = await this.PromptForPin2Async(signingCard!).ConfigureAwait(true);
+            if (enteredPin is null)
+            {
+                return;
+            }
+
+            // Re-verify the card and document queue did not change while the
+            // PIN 2 dialog was open before transmitting any PIN to the card.
+            if (
+                this.localCard is null
+                || !string.Equals(this.localCard.Reader, boundReader, StringComparison.Ordinal)
+                || !string.Equals(this.localCard.Serial, boundSerial, StringComparison.Ordinal)
+            )
+            {
+                this.ShowStatusError(Strings.Get("CardChangedDuringPrompt"));
+                this.RefreshUi();
+                return;
+            }
+
+            if (this.batchRevision != capturedRevision)
+            {
+                this.ShowStatusError(Strings.Get("BatchChangedDuringPrompt"));
+                this.RefreshUi();
+                return;
+            }
+        }
+
+        this.documentBusy = true;
+        this.pendingFailure = null;
+        this.pendingOutcome = null;
+        this.CancelOutcomeAutoClear();
+        this.ShowStatusProgress(Strings.Get("SigningDocumentProgress"));
+        this.RefreshUi();
+
+        List<string> signedPaths = [];
+        List<string> failures = [];
+        bool needPin2Change = false;
+        try
+        {
+            if (format == DocumentFormat.AsicE)
+            {
+                DocumentSignReport report = await Task.Run(() =>
+                        LocalCardService.SignDocuments(
+                            targets,
+                            DocumentFormat.AsicE,
+                            enteredPin,
+                            string.Empty,
+                            boundReader,
+                            boundSerial
+                        )
+                    )
+                    .ConfigureAwait(true);
+                if (report.Verified)
+                {
+                    signedPaths.AddRange(targets);
+                }
+                else
+                {
+                    failures.Add(Strings.Format("SignatureDidNotVerify", report.OutputPath));
+                }
+            }
+            else
+            {
+                foreach (string pdf in targets)
+                {
+                    try
+                    {
+                        DocumentSignReport report = await Task.Run(() =>
+                                LocalCardService.SignDocuments(
+                                    [pdf],
+                                    DocumentFormat.Pades,
+                                    enteredPin,
+                                    string.Empty,
+                                    boundReader,
+                                    boundSerial
+                                )
+                            )
+                            .ConfigureAwait(true);
+                        if (report.Verified)
+                        {
+                            signedPaths.Add(pdf);
+                        }
+                        else
+                        {
+                            failures.Add(
+                                Strings.Format("SignatureDidNotVerify", report.OutputPath)
+                            );
+                        }
+                    }
+                    catch (NativeRappException error)
+                    {
+                        if (
+                            string.Equals(
+                                error.Code,
+                                "pin2_change_required",
+                                StringComparison.Ordinal
+                            )
+                        )
+                        {
+                            needPin2Change = true;
+                        }
+
+                        failures.Add($"{Path.GetFileName(pdf)}: {error.Message}");
+                        break;
+                    }
+                }
+            }
+        }
+        catch (NativeRappException error)
+        {
+            if (string.Equals(error.Code, "pin2_change_required", StringComparison.Ordinal))
+            {
+                needPin2Change = true;
+            }
+
+            failures.Add(error.Message);
+        }
+        catch (JsonException)
+        {
+            failures.Add(Strings.Get("CardServiceResponseUnreadable"));
+        }
+        catch (Exception error)
+        {
+#if DEBUG
+            DevErrorLog.Report("document signing failed", error);
+#endif
+            failures.Add(error.Message);
+        }
+        finally
+        {
+            this.documentBusy = false;
+        }
+
+        if (signedPaths.Count > 0)
+        {
+            int removed = this.queuedDocuments.RemoveAll(item =>
+                signedPaths.Contains(item, StringComparer.OrdinalIgnoreCase)
+            );
+            if (removed > 0)
+            {
+                this.selectedFormat = this.AllQueuedArePdfs()
+                    ? DocumentFormat.Pades
+                    : DocumentFormat.AsicE;
+                this.batchRevision++;
+                this.RebuildDocumentPile();
+            }
+
+            this.pendingOutcome =
+                signedPaths.Count == 1
+                    ? Strings.Format("DocumentSignedNamed", Path.GetFileName(signedPaths[0]))
+                    : Strings.Format("DocumentsSignedCount", signedPaths.Count);
+        }
+
+        if (failures.Count > 0)
+        {
+            this.pendingFailure = needPin2Change
+                ? Strings.Get("Pin2ChangeRequiredText")
+                : string.Join("\n", failures);
+        }
+
+        this.RefreshUi();
+        if (this.pendingFailure is null && this.pendingOutcome is not null)
+        {
+            this.ScheduleOutcomeAutoClear();
+        }
+
+        if (failures.Count > 0 && useLocalCard)
+        {
+            this.inspectedReaders = null;
+            await this.CheckLocalCardAsync().ConfigureAwait(true);
+        }
+    }
+
+    /// <summary>
+    /// Modal Signature PIN 2 prompt matching macOS `StatusView+PinPrompt.swift`,
+    /// enforcing the inspected card's PIN 2 digit limits and clearing the
+    /// password box immediately before returning.
+    /// </summary>
+    private async Task<string?> PromptForPin2Async(LocalCardSnapshot card)
+    {
+        int minLength =
+            card.Pin2Lengths?.Min
+            ?? (card.EstonianCard ? DefaultEstonianPin2MinLength : DefaultFineidPin2MinLength);
+        int maxLength = card.Pin2Lengths?.Max ?? DefaultPin2MaxLength;
+
+        PasswordBox pinBox = new()
+        {
+            MaxLength = maxLength,
+            PasswordRevealMode = PasswordRevealMode.Hidden,
+            Width = 240,
+        };
+        AutomationProperties.SetName(pinBox, Strings.Get("EnterSignaturePin2"));
+
+        ContentDialog dialog = new()
+        {
+            Title = Strings.Get("EnterSignaturePin2"),
+            Content = pinBox,
+            PrimaryButtonText = Strings.Get("SignActionPlain"),
+            CloseButtonText = Strings.Get("CancelAction"),
+            DefaultButton = ContentDialogButton.Primary,
+            IsPrimaryButtonEnabled = false,
+            XamlRoot = this.XamlRoot,
+        };
+
+        pinBox.PasswordChanged += (s, e) =>
+        {
+            string digits = new(pinBox.Password.Where(char.IsAsciiDigit).ToArray());
+            if (digits.Length > maxLength)
+            {
+                digits = digits[..maxLength];
+            }
+
+            if (!string.Equals(digits, pinBox.Password, StringComparison.Ordinal))
+            {
+                pinBox.Password = digits;
+                return;
+            }
+
+            dialog.IsPrimaryButtonEnabled =
+                digits.Length >= minLength && digits.Length <= maxLength;
+        };
+
+        dialog.Opened += (s, e) => _ = pinBox.Focus(FocusState.Programmatic);
+
+        try
+        {
+            ContentDialogResult result = await dialog.ShowAsync();
+            if (result != ContentDialogResult.Primary)
+            {
+                return null;
+            }
+
+            string entered = pinBox.Password;
+            return entered.Length >= minLength && entered.Length <= maxLength ? entered : null;
+        }
+        finally
+        {
+            pinBox.Password = string.Empty;
+        }
+    }
+
+    private void StatusOkButton_Click(object sender, RoutedEventArgs args)
+    {
+        this.CancelOutcomeAutoClear();
+        if (this.pendingFailure is not null)
+        {
+            this.pendingFailure = null;
+            if (this.pendingOutcome is not null)
+            {
+                this.ScheduleOutcomeAutoClear();
+            }
         }
         else
         {
-            this.ShowHolder(this.remoteHolder);
-            this.ForgetIdentityButton.Visibility = Visibility.Visible;
+            this.pendingOutcome = null;
         }
 
-        this.RefreshSignEntry();
+        this.RefreshUi();
     }
 
-    /// <summary>The identity row is headed by its holder, as on the other platforms.</summary>
-    private void ShowHolder(string holder)
+    private void ShowStatusProgress(string text)
     {
-        this.contactlessReaderWithoutCan = null;
-        this.PersonCard.Header = holder;
-        this.PersonCard.IsClickEnabled = false;
+        this.StatusSpinner.IsActive = true;
+        this.StatusSpinner.Visibility = Visibility.Visible;
+        this.StatusOutcomeIcon.Visibility = Visibility.Collapsed;
+        this.StatusMessageText.Text = text;
+        this.StatusMessageText.Foreground = LookupBrush("TextFillColorPrimaryBrush");
+        this.StatusOkButton.Visibility = Visibility.Collapsed;
     }
 
-    /// <summary>
-    /// A card on the contactless antenna without a stored access number:
-    /// the row is the way to prime it, and nothing signs until it is.
-    /// </summary>
-    private void ShowAccessNumberNeeded(string reader)
+    private void ShowStatusError(string message)
     {
-        this.contactlessReaderWithoutCan = reader;
-        this.localCardSigns = false;
-        this.PersonCard.Header = Strings.Get("ContactlessAccessNumber");
-        this.PersonCard.IsClickEnabled = true;
-        this.ForgetIdentityButton.Visibility = this.ForgetVisibility();
-        this.RefreshSignEntry();
+        this.CancelOutcomeAutoClear();
+        this.pendingFailure = message;
+        this.RefreshUi();
     }
 
-    /// <summary>
-    /// Without a holder the row is the way to get one: it connects the
-    /// remote reader.
-    /// </summary>
-    private void ShowNoHolder()
+    private void ScheduleOutcomeAutoClear()
     {
-        this.contactlessReaderWithoutCan = null;
-        this.PersonCard.Header = Strings.Get("ConnectRemoteReader");
-        this.PersonCard.IsClickEnabled = true;
+        this.CancelOutcomeAutoClear();
+        CancellationTokenSource cts = new();
+        this.outcomeClearCts = cts;
+        _ = this.AutoClearOutcomeAsync(cts.Token);
     }
 
-    /// <summary>
-    /// Sign is offered while a card can sign: the card in a local reader
-    /// once activated, or the phone's card through the pairing. The entry
-    /// is absent rather than grey otherwise.
-    /// </summary>
-    private void RefreshSignEntry() =>
-        this.SignCard.Visibility =
-            this.localCardSigns || this.remoteHolder is not null
+    private async Task AutoClearOutcomeAsync(CancellationToken token)
+    {
+        try
+        {
+            await Task.Delay(TimeSpan.FromSeconds(OutcomeAutoClearSeconds), token)
+                .ConfigureAwait(true);
+            if (!token.IsCancellationRequested && this.pendingFailure is null)
+            {
+                this.pendingOutcome = null;
+                this.RefreshUi();
+            }
+        }
+        catch (TaskCanceledException)
+        {
+            // Superseded by a newer status or acknowledgement.
+        }
+    }
+
+    private void CancelOutcomeAutoClear()
+    {
+        if (this.outcomeClearCts is CancellationTokenSource cts)
+        {
+            this.outcomeClearCts = null;
+            cts.Cancel();
+            cts.Dispose();
+        }
+    }
+
+    private bool SigningBlockedByInitialPin2() =>
+        this.localCard is LocalCardSnapshot card
+        && card.Pin2RequiresChangeBeforeSigning
+        && !card.NeedsRecovery;
+
+    private bool CanSignNow()
+    {
+        if (this.localCard is LocalCardSnapshot card)
+        {
+            return card.CanSign;
+        }
+
+        return this.remoteHolder is not null;
+    }
+
+    private void RefreshUi()
+    {
+        bool hasStatusMessage =
+            this.documentBusy || this.pendingFailure is not null || this.pendingOutcome is not null;
+
+        // Top status / identity box
+        this.IdentityContentGrid.Visibility = hasStatusMessage
+            ? Visibility.Collapsed
+            : Visibility.Visible;
+        this.StatusMessageGrid.Visibility = hasStatusMessage
+            ? Visibility.Visible
+            : Visibility.Collapsed;
+
+        if (this.documentBusy)
+        {
+            this.StatusSpinner.IsActive = true;
+            this.StatusSpinner.Visibility = Visibility.Visible;
+            this.StatusOutcomeIcon.Visibility = Visibility.Collapsed;
+            this.StatusOkButton.Visibility = Visibility.Collapsed;
+        }
+        else if (this.pendingFailure is not null)
+        {
+            this.StatusSpinner.IsActive = false;
+            this.StatusSpinner.Visibility = Visibility.Collapsed;
+            this.StatusOutcomeIcon.Visibility = Visibility.Collapsed;
+            this.StatusMessageText.Text = this.pendingFailure;
+            this.StatusMessageText.Foreground = LookupBrush("SystemFillColorCriticalBrush");
+            this.StatusOkButton.Visibility = Visibility.Visible;
+        }
+        else if (this.pendingOutcome is not null)
+        {
+            this.StatusSpinner.IsActive = false;
+            this.StatusSpinner.Visibility = Visibility.Collapsed;
+            this.StatusOutcomeIcon.Visibility = Visibility.Visible;
+            this.StatusOutcomeIcon.Foreground = LookupBrush("SystemFillColorSuccessBrush");
+            this.StatusMessageText.Text = this.pendingOutcome;
+            this.StatusMessageText.Foreground = LookupBrush("TextFillColorPrimaryBrush");
+            this.StatusOkButton.Visibility = Visibility.Visible;
+        }
+
+        // Identity text, icon, and right-hand PIN Codes / Remote Access button
+        bool hasLocalReader =
+            this.localCard is not null || this.contactlessReaderWithoutCan is not null;
+        if (this.localCard is LocalCardSnapshot card && !string.IsNullOrWhiteSpace(card.Person))
+        {
+            this.IdentityText.Text = card.Person;
+            this.IdentityText.Foreground = LookupBrush("TextFillColorPrimaryBrush");
+            this.IdentityActionButton.IsEnabled = false;
+            this.ForgetIdentityButton.Visibility = Visibility.Collapsed;
+        }
+        else if (this.contactlessReaderWithoutCan is not null)
+        {
+            this.IdentityText.Text = Strings.Get("ContactlessAccessNumber");
+            this.IdentityText.Foreground = OrangeNoticeBrush;
+            this.IdentityActionButton.IsEnabled = true;
+            this.ForgetIdentityButton.Visibility = this.hasPairing
                 ? Visibility.Visible
                 : Visibility.Collapsed;
+        }
+        else if (this.remoteHolder is not null)
+        {
+            this.IdentityText.Text = this.remoteHolder;
+            this.IdentityText.Foreground = LookupBrush("TextFillColorPrimaryBrush");
+            this.IdentityActionButton.IsEnabled = false;
+            this.ForgetIdentityButton.Visibility = Visibility.Visible;
+        }
+        else
+        {
+            this.IdentityText.Text = Strings.Get("ConnectRemoteReader");
+            this.IdentityText.Foreground = LookupBrush("TextFillColorSecondaryBrush");
+            this.IdentityActionButton.IsEnabled = true;
+            this.ForgetIdentityButton.Visibility = this.hasPairing
+                ? Visibility.Visible
+                : Visibility.Collapsed;
+        }
 
-    /// <summary>The forget button stays while a pairing exists, read or not.</summary>
-    private Visibility ForgetVisibility() =>
-        this.hasPairing ? Visibility.Visible : Visibility.Collapsed;
+        bool showPinCodesButton =
+            !hasStatusMessage && hasLocalReader && this.localCard?.LooksUnactivated != true;
+        bool showRemoteButton = !hasStatusMessage && !hasLocalReader;
+        this.PinCodesButton.Visibility = showPinCodesButton
+            ? Visibility.Visible
+            : Visibility.Collapsed;
+        this.RemoteAccessButton.Visibility = showRemoteButton
+            ? Visibility.Visible
+            : Visibility.Collapsed;
+
+        if (showPinCodesButton)
+        {
+            if (this.localCard?.NeedsRecovery == true)
+            {
+                this.PinCodesIcon.Foreground = LookupBrush("SystemFillColorCriticalBrush");
+                string desc = Strings.Get("PinNeedsReset");
+                ToolTipService.SetToolTip(this.PinCodesButton, desc);
+                AutomationProperties.SetHelpText(this.PinCodesButton, desc);
+            }
+            else if (this.localCard?.Pin2RequiresChangeBeforeSigning == true)
+            {
+                this.PinCodesIcon.Foreground = OrangeNoticeBrush;
+                string desc = Strings.Get("Pin2ChangeRequiredText");
+                ToolTipService.SetToolTip(this.PinCodesButton, desc);
+                AutomationProperties.SetHelpText(this.PinCodesButton, desc);
+            }
+            else
+            {
+                this.PinCodesIcon.Foreground = LookupBrush("TextFillColorPrimaryBrush");
+                string desc = Strings.Get("PinCodesTitle");
+                ToolTipService.SetToolTip(this.PinCodesButton, desc);
+                AutomationProperties.SetHelpText(this.PinCodesButton, desc);
+            }
+        }
+
+        // EstEID 2025 initial PIN 2 notice box
+        bool showPin2Notice = !hasStatusMessage && this.SigningBlockedByInitialPin2();
+        this.Pin2NoticeBox.Visibility = showPin2Notice ? Visibility.Visible : Visibility.Collapsed;
+
+        // Document pile, format toggle, and centered action bar
+        bool canSign = this.CanSignNow();
+        bool hasFiles = this.queuedDocuments.Count > 0;
+        this.DropInvitationPanel.Visibility = hasFiles ? Visibility.Collapsed : Visibility.Visible;
+        this.DocumentPilePanel.Visibility = hasFiles ? Visibility.Visible : Visibility.Collapsed;
+        this.DropInvitationText.Text = Strings.Get(
+            canSign ? "DropDocumentsSignOrVerify" : "DropDocumentsVerifyOnly"
+        );
+
+        bool showFormatToggle = canSign && this.AllQueuedArePdfs();
+        this.FormatPanel.Visibility = showFormatToggle ? Visibility.Visible : Visibility.Collapsed;
+        this.updatingFormat = true;
+        try
+        {
+            this.FormatPdfRadio.IsChecked = this.selectedFormat == DocumentFormat.Pades;
+            this.FormatAsicERadio.IsChecked = this.selectedFormat == DocumentFormat.AsicE;
+        }
+        finally
+        {
+            this.updatingFormat = false;
+        }
+
+        this.ActionBar.Visibility = hasFiles ? Visibility.Visible : Visibility.Collapsed;
+        this.VerifyActionButton.IsEnabled = hasFiles && !this.documentBusy;
+        this.SignActionButton.Visibility = canSign ? Visibility.Visible : Visibility.Collapsed;
+        this.SignActionButton.IsEnabled = hasFiles && canSign && !this.documentBusy;
+        this.ChooseDocumentsButton.IsEnabled = !this.documentBusy;
+        this.AddDocumentsButton.IsEnabled = !this.documentBusy;
+        this.ClearDocumentsButton.IsEnabled = !this.documentBusy;
+    }
+
+    private static Brush? LookupBrush(string key) =>
+        Application.Current.Resources.TryGetValue(key, out object? resource)
+        && resource is Brush brush
+            ? brush
+            : null;
 
     private void SetBusy(bool busy)
     {
@@ -628,9 +1413,7 @@ internal sealed partial class MainPage : Page
         this.BusyOverlay.IsHitTestVisible = busy;
     }
 
-    private void ShowError(string message) => this.ShowStatus(InfoBarSeverity.Error, message);
-
-    private void ShowStatus(InfoBarSeverity severity, string message)
+    private void ShowInfoBar(InfoBarSeverity severity, string message)
     {
         this.StatusInfoBar.Severity = severity;
         this.StatusInfoBar.Message = message;

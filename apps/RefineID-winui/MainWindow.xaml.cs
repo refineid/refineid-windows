@@ -25,15 +25,14 @@ using WinRT.Interop;
 /// <summary>The single window: a Mica-backed title bar over the main page.</summary>
 internal sealed partial class MainWindow : Window
 {
-    /// <summary>Default window size, fitting within standard 1024x768 display.</summary>
-    private static readonly SizeInt32 InitialSize = new(660, 700);
+    /// <summary>Default window size matching the compact macOS desktop layout.</summary>
+    private static readonly SizeInt32 InitialSize = new(560, 480);
 
     /// <summary>
-    /// Minimum window size in effective pixels. Keeps every settings card
-    /// (Document and Identity sections) fully visible: shrinking further
-    /// would clip the trailing actions, which have no horizontal scroll.
+    /// Minimum window size in effective pixels, matching the macOS 560-pixel
+    /// single-window floor while keeping every panel legible.
     /// </summary>
-    private static readonly SizeInt32 MinimumSize = new(560, 600);
+    private static readonly SizeInt32 MinimumSize = new(560, 400);
 
     private const uint WindowMessageGetMinMaxInfo = 0x0024;
     private const uint SubclassId = 1;

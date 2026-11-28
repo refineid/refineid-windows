@@ -115,6 +115,22 @@ internal static partial class LocalCardService
         nuint reasonLength
     );
 
+    [LibraryImport(Library, EntryPoint = "refineid_settings_sign_documents")]
+    private static partial nint SignDocumentsNative(
+        [In] byte[] pathsJson,
+        nuint pathsJsonLength,
+        byte format,
+        ushort language,
+        [In] byte[] pin,
+        nuint pinLength,
+        [In] byte[] reason,
+        nuint reasonLength,
+        [In] byte[] reader,
+        nuint readerLength,
+        [In] byte[] expectedSerial,
+        nuint expectedSerialLength
+    );
+
     [LibraryImport("kernel32.dll")]
     private static partial ushort GetUserDefaultUILanguage();
 
@@ -166,6 +182,59 @@ internal static partial class LocalCardService
         finally
         {
             Zero(pinBytes);
+        }
+    }
+
+    /// <summary>
+    /// Signs one document (PDF or ASiC-E) or packages multiple documents into one
+    /// ASiC-E container, optionally binding the transaction to a specific reader
+    /// and displayed card serial.
+    /// </summary>
+    /// <exception cref="NativeRappException">The card or the service refused.</exception>
+    /// <exception cref="JsonException">The service reply was malformed.</exception>
+    internal static DocumentSignReport SignDocuments(
+        string[] paths,
+        DocumentFormat format,
+        string? pin,
+        string reason,
+        string? reader,
+        string? expectedSerial
+    )
+    {
+        byte[] pathsBytes = JsonSerializer.SerializeToUtf8Bytes(
+            paths,
+            LocalCardJsonContext.Default.StringArray
+        );
+        byte[] pinBytes = pin is null ? [] : Encoding.UTF8.GetBytes(pin);
+        byte[] reasonBytes = Encoding.UTF8.GetBytes(reason);
+        byte[] readerBytes = string.IsNullOrEmpty(reader) ? [] : Encoding.UTF8.GetBytes(reader);
+        byte[] serialBytes = string.IsNullOrEmpty(expectedSerial)
+            ? []
+            : Encoding.UTF8.GetBytes(expectedSerial);
+        try
+        {
+            return Invoke(
+                () =>
+                    SignDocumentsNative(
+                        pathsBytes,
+                        (nuint)pathsBytes.Length,
+                        (byte)format,
+                        GetUserDefaultUILanguage(),
+                        pinBytes,
+                        (nuint)pinBytes.Length,
+                        reasonBytes,
+                        (nuint)reasonBytes.Length,
+                        readerBytes,
+                        (nuint)readerBytes.Length,
+                        serialBytes,
+                        (nuint)serialBytes.Length
+                    ),
+                LocalCardJsonContext.Default.NativeEnvelopeDocumentSignReport
+            );
+        }
+        finally
+        {
+            Zero(pinBytes, readerBytes, serialBytes);
         }
     }
 

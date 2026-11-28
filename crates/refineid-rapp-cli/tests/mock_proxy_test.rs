@@ -2,7 +2,7 @@
 
 use p384::ecdsa::signature::hazmat::PrehashVerifier as _;
 use refineid_rapp::{
-    CPACE_ATTEMPT_WINDOW_MS, CertificateFingerprint, CpaceKc2Initiator, MINIMUM_REMAINING_ATTEMPTS,
+    CPACE_ATTEMPT_WINDOW_MS, CertificateFingerprint, CpaceKc2Initiator,
     PRE_AUTHENTICATION_SPACING_MS, PairingCode, ProfileName, ResultError, encode_kc2_step1_frame,
     standard_pairing_context_v2,
 };
@@ -38,8 +38,9 @@ const CPACE_SCALAR_ENTROPY_BYTES: usize = 64;
 /// The scalar entropy of the requester that holds the attempt.
 const HOLDER_ENTROPY: &[u8; CPACE_SCALAR_ENTROPY_BYTES] =
     b"synthetic requester cpace scalar entropy holding the one attempt";
-/// Tries a card has left when only the issuer's software may spend them.
-const BELOW_THE_FLOOR: u8 = MINIMUM_REMAINING_ATTEMPTS - 1;
+/// Tries a card has left when only the issuer's software may spend them
+/// (the 1-remaining retry floor).
+const BELOW_THE_FLOOR: u8 = 1;
 /// The attempts of a PIN the card reports out of tries.
 const NO_ATTEMPTS: u8 = 0;
 

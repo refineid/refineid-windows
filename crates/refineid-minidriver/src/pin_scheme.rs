@@ -17,9 +17,8 @@
 //! Resolves the card's [`PinReferenceScheme`] (citizen, organizational, or
 //! Estonian eID) before probing retry counters so organizational cards
 //! (FINEID S4-2) are probed under their own references (and inside
-//! `DF.ESIGN` for Signature PIN 2) rather than hardcoded citizen probes, and
-//! Estonian eID PIN 2 fails closed because it lives in the separate QSCD
-//! application.
+//! `DF.ESIGN` for Signature PIN 2) and Estonian eID cards are probed under
+//! their shared eID CIA applet PIN 1, PIN 2, and PUK references.
 
 use refineid_apdu::CardTransport;
 use refineid_auth::{CardPinLengths, PinManageOps, PinOps, PinReferenceScheme, PinSlot, PinStatus};
@@ -32,16 +31,13 @@ pub enum PinPrepareFailure {
     Session,
     /// Reading the card's accepted PIN/PUK lengths (`EF.AOD` / PIN containers) failed.
     PinLengths,
-    /// The requested PIN slot is not supported under the card's resolved numbering.
-    UnsupportedSlot,
 }
 
 /// Select the PKCS#15 application, resolve the card's credential numbering,
 /// and read `slot`'s counter-safe retry status under that numbering.
 ///
 /// For Signature PIN 2 on an organizational card, selects `DF.ESIGN` before
-/// probing so the local PIN SIG security-data object is in scope. Fails
-/// closed with [`PinPrepareFailure::UnsupportedSlot`] for Estonian eID PIN 2.
+/// probing so the local PIN SIG security-data object is in scope.
 pub fn prepare_pin_verify<T: CardTransport>(
     tx: &mut T,
     slot: PinSlot,
@@ -53,9 +49,6 @@ pub fn prepare_pin_verify<T: CardTransport>(
         .map_err(|_error| PinPrepareFailure::Session)?;
     if slot == PinSlot::Pin1 {
         return Ok((scheme, pin1_status));
-    }
-    if scheme == PinReferenceScheme::Estonian {
-        return Err(PinPrepareFailure::UnsupportedSlot);
     }
     if scheme == PinReferenceScheme::Organizational {
         tx.select_esign_directory()
@@ -73,8 +66,7 @@ pub fn prepare_pin_verify<T: CardTransport>(
 ///
 /// For Signature PIN 2 on an organizational card, selects `DF.ESIGN` before
 /// probing so both the counter probe and the subsequent `CHANGE REFERENCE DATA`
-/// command run with the local PIN SIG object in scope. Fails closed with
-/// [`PinPrepareFailure::UnsupportedSlot`] for Estonian eID PIN 2.
+/// command run with the local PIN SIG object in scope.
 pub fn prepare_pin_change<T: CardTransport>(
     tx: &mut T,
     slot: PinSlot,
@@ -84,9 +76,6 @@ pub fn prepare_pin_change<T: CardTransport>(
     let lengths = tx
         .read_card_pin_lengths()
         .map_err(|_error| PinPrepareFailure::PinLengths)?;
-    if slot == PinSlot::Pin2 && lengths.numbering() == PinReferenceScheme::Estonian {
-        return Err(PinPrepareFailure::UnsupportedSlot);
-    }
     if slot == PinSlot::Pin2 && lengths.numbering() == PinReferenceScheme::Organizational {
         tx.select_esign_directory()
             .map_err(|_error| PinPrepareFailure::Session)?;
@@ -125,7 +114,8 @@ mod tests {
     };
     use refineid_auth::verify::{
         PIN1_REFERENCE, PIN1_REFERENCE_ESTONIAN, PIN1_REFERENCE_ORGANIZATIONAL, PIN2_REFERENCE,
-        PIN2_REFERENCE_ORGANIZATIONAL, PUK_REFERENCE, PUK_REFERENCE_ORGANIZATIONAL, VERIFY_INS,
+        PIN2_REFERENCE_ESTONIAN, PIN2_REFERENCE_ORGANIZATIONAL, PUK_REFERENCE,
+        PUK_REFERENCE_ESTONIAN, PUK_REFERENCE_ORGANIZATIONAL, VERIFY_INS,
     };
     use refineid_auth::{PinReferenceScheme, PinSlot, PinStatus};
     use refineid_pkcs15::{ESIGN_AID, PKCS15_AID};
@@ -258,7 +248,8 @@ mod tests {
                     | (PinReferenceScheme::Estonian, PIN1_REFERENCE_ESTONIAN) => {
                         Self::sw_retries(self.pin1_retries)
                     }
-                    (PinReferenceScheme::Citizen, PIN2_REFERENCE) => {
+                    (PinReferenceScheme::Citizen, PIN2_REFERENCE)
+                    | (PinReferenceScheme::Estonian, PIN2_REFERENCE_ESTONIAN) => {
                         Self::sw_retries(self.pin2_retries)
                     }
                     (PinReferenceScheme::Organizational, PIN2_REFERENCE_ORGANIZATIONAL) => {
@@ -268,7 +259,8 @@ mod tests {
                             Self::sw(StatusWord::ReferenceDataNotFound)
                         }
                     }
-                    (PinReferenceScheme::Organizational, PUK_REFERENCE_ORGANIZATIONAL) => {
+                    (PinReferenceScheme::Organizational, PUK_REFERENCE_ORGANIZATIONAL)
+                    | (PinReferenceScheme::Estonian, PUK_REFERENCE_ESTONIAN) => {
                         Self::sw_retries(self.puk_retries)
                     }
                     (PinReferenceScheme::Citizen, PUK_REFERENCE) => {
@@ -347,19 +339,28 @@ mod tests {
     }
 
     #[test]
-    fn prepare_pin_verify_and_change_reject_estonian_pin2() {
+    fn prepare_pin_verify_change_and_unblock_work_for_estonian_card() {
         let mut verify_card = ScriptedCard::new(
             PinReferenceScheme::Estonian,
             THREE_RETRIES,
             THREE_RETRIES,
             THREE_RETRIES,
         );
+        let (scheme, status) =
+            prepare_pin_verify(&mut verify_card, PinSlot::Pin2).expect("estonian pin2 verify");
+        assert_eq!(scheme, PinReferenceScheme::Estonian);
         assert_eq!(
-            prepare_pin_verify(&mut verify_card, PinSlot::Pin2),
-            Err(PinPrepareFailure::UnsupportedSlot)
+            status,
+            PinStatus::Remaining(PinRetries::from_nibble(THREE_RETRIES).expect("valid retries"))
         );
+        assert!(!verify_card.selected_esign);
+        assert!(verify_card.sent.iter().any(|apdu| {
+            apdu.get(INS_INDEX) == Some(&VERIFY_INS)
+                && apdu.get(P2_INDEX) == Some(&PIN2_REFERENCE_ESTONIAN)
+        }));
         assert!(!verify_card.sent.iter().any(|apdu| {
-            apdu.get(INS_INDEX) == Some(&VERIFY_INS) && apdu.get(P2_INDEX) == Some(&PIN2_REFERENCE)
+            apdu.get(INS_INDEX) == Some(&VERIFY_INS)
+                && apdu.get(P2_INDEX) == Some(&PIN2_REFERENCE_ORGANIZATIONAL)
         }));
 
         let mut change_card = ScriptedCard::new(
@@ -368,9 +369,27 @@ mod tests {
             THREE_RETRIES,
             THREE_RETRIES,
         );
+        let (lengths, status) =
+            prepare_pin_change(&mut change_card, PinSlot::Pin2).expect("estonian pin2 change");
+        assert_eq!(lengths.numbering(), PinReferenceScheme::Estonian);
         assert_eq!(
-            prepare_pin_change(&mut change_card, PinSlot::Pin2),
-            Err(PinPrepareFailure::UnsupportedSlot)
+            status,
+            PinStatus::Remaining(PinRetries::from_nibble(THREE_RETRIES).expect("valid retries"))
+        );
+        assert!(!change_card.selected_esign);
+
+        let mut unblock_card = ScriptedCard::new(
+            PinReferenceScheme::Estonian,
+            THREE_RETRIES,
+            THREE_RETRIES,
+            THREE_RETRIES,
+        );
+        let (lengths, status) =
+            prepare_pin_unblock(&mut unblock_card).expect("estonian unblock prepare");
+        assert_eq!(lengths.numbering(), PinReferenceScheme::Estonian);
+        assert_eq!(
+            status,
+            PinStatus::Remaining(PinRetries::from_nibble(THREE_RETRIES).expect("valid retries"))
         );
     }
 

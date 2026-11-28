@@ -140,11 +140,27 @@ where
     let token_full = render_token_serial(serial_hex);
     let printed_serial = derive_printed_serial(&token_full);
 
-    let mut identity = transport
+    let auth_cert: Option<Vec<u8>> = transport
         .read_certificate(CoreCertSlot::Authentication)
-        .ok()
+        .map_or_else(
+            |_| {
+                transport
+                    .discover_estonian_authentication_profile()
+                    .ok()
+                    .and_then(|profile| {
+                        let der = transport
+                            .read_certificate_at(profile.auth_cert_path())
+                            .ok()
+                            .map(|cert| cert.as_bytes().to_vec());
+                        let _ = transport.select_application(profile.application_aid());
+                        der
+                    })
+            },
+            |der| Some(der.as_bytes().to_vec()),
+        );
+    let mut identity = auth_cert
         .and_then(|der| {
-            Certificate::from_der(der.as_bytes())
+            Certificate::from_der(&der)
                 .ok()
                 .map(|cert| identity_from_certificate(&cert))
         })

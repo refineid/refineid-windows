@@ -15,23 +15,22 @@
 namespace RefineID;
 
 using System.Diagnostics.CodeAnalysis;
+using System.Globalization;
 using System.Linq;
 using System.Text.Json;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Navigation;
 
 /// <summary>
-/// The PIN page: PIN change and reset, activation, and the contactless
-/// CAN for the card in the reader, with no more on screen than the task
-/// at hand. A card that still waits for its activation shows the activation
-/// section alone, opened; an activated card shows PIN change and reset;
-/// a card whose state the probes did not decide shows every section.
-/// Every modifying command is bound to the inspected reader and card
-/// serial; PINs are read from the boxes, cleared at once, and only ever
-/// handed to the native card service.
+/// The macOS-aligned PIN Codes page: 4-tab Change/Reset PIN selector with
+/// 1-try-floor recovery guidance, EstEID 2025 initial PIN 2 notice, Attempts
+/// left footer, card activation, and contactless NFC priming.
+/// Every modifying command is bound to the inspected reader and card serial;
+/// secrets are cleared on submit, tab switch, card swap, and page exit.
 /// </summary>
 [SuppressMessage(
     "Performance",
@@ -40,53 +39,26 @@ using Microsoft.UI.Xaml.Navigation;
 )]
 internal sealed partial class CardPage : Page
 {
-    /// <summary>
-    /// Card-present readers are listed on this cadence so inserted, removed,
-    /// and tapped cards appear without user action.
-    /// </summary>
     private static readonly TimeSpan ReaderPollInterval = TimeSpan.FromSeconds(2);
+    private const int CommandDigitCapacity = 12;
+    private const string ValidGlyph = "\uE73E";
+    private const string InvalidGlyph = "\uE711";
+    private const string DifferGlyph = "\uE7BA";
 
     private readonly DispatcherTimer readerPollTimer;
     private LocalCardSnapshot? snapshot;
     private bool busy;
     private bool refreshingReaders;
     private bool polling;
-
-    /// <summary>The reader the main screen opened this page for, used once.</summary>
     private string? requestedReader;
-
-    /// <summary>The main screen's inspection of that reader's card, shown once on loading.</summary>
     private LocalCardSnapshot? handedOver;
-
-    /// <summary>Whether the activation section was shown at the last inspection.</summary>
+    private PinCodeTask? requestedTask;
+    private PinCodeTask? activeTask;
     private bool activationShown;
-
-    /// <summary>
-    /// The most digits a PIN or PUK entry takes when the card accepts no
-    /// length for it: the stored length the card service's commands carry.
-    /// </summary>
-    private const int CommandDigitCapacity = 12;
-
-    /// <summary>Segoe Fluent Icons: CheckMark, Cancel and Warning.</summary>
-    private const string ValidGlyph = "\uE73E";
-    private const string InvalidGlyph = "\uE711";
-    private const string DifferGlyph = "\uE7BA";
 
     public CardPage()
     {
         this.InitializeComponent();
-        this.ChangeSlotBox.SelectionChanged += (s, e) =>
-        {
-            LabelPinFields(this.ChangeSlotBox, this.NewPinBox, this.NewPinConfirmationBox);
-            this.ApplyPinLimits();
-        };
-        this.UnblockSlotBox.SelectionChanged += (s, e) =>
-        {
-            LabelPinFields(this.UnblockSlotBox, this.UnblockNewPinBox, this.UnblockConfirmationBox);
-            this.ApplyPinLimits();
-        };
-        LabelPinFields(this.ChangeSlotBox, this.NewPinBox, this.NewPinConfirmationBox);
-        LabelPinFields(this.UnblockSlotBox, this.UnblockNewPinBox, this.UnblockConfirmationBox);
         this.readerPollTimer = new DispatcherTimer { Interval = ReaderPollInterval };
         this.readerPollTimer.Tick += (s, e) => this.PollReaders();
         this.Loaded += this.OnLoaded;
@@ -105,30 +77,41 @@ internal sealed partial class CardPage : Page
         this.readerPollTimer.Start();
     }
 
-    private void OnUnloaded(object sender, RoutedEventArgs args) => this.readerPollTimer.Stop();
+    private void OnUnloaded(object sender, RoutedEventArgs args)
+    {
+        this.readerPollTimer.Stop();
+        this.ClearAllSecretFields();
+    }
 
-    /// <summary>
-    /// The main screen names the reader whose card it inspected, or hands
-    /// over that inspection, which decides the page before its first draw.
-    /// </summary>
     protected override void OnNavigatedTo(NavigationEventArgs args)
     {
         base.OnNavigatedTo(args);
-        if (args.Parameter is LocalCardSnapshot inspected)
+        if (args.Parameter is CardPageNavigation nav)
+        {
+            this.requestedReader = nav.Reader ?? nav.Snapshot?.Reader;
+            this.handedOver = nav.Snapshot;
+            this.requestedTask = nav.InitialTask;
+        }
+        else if (args.Parameter is LocalCardSnapshot inspected)
         {
             this.requestedReader = inspected.Reader;
             this.handedOver = inspected;
+            this.requestedTask = null;
         }
         else
         {
             this.requestedReader = args.Parameter as string;
+            this.handedOver = null;
+            this.requestedTask = null;
         }
     }
 
-    /// <summary>
-    /// A tick lists readers only; the card is inspected again only when the
-    /// set of card-present readers changes.
-    /// </summary>
+    protected override void OnNavigatedFrom(NavigationEventArgs args)
+    {
+        base.OnNavigatedFrom(args);
+        this.ClearAllSecretFields();
+    }
+
     private async void PollReaders()
     {
         if (this.busy || this.polling)
@@ -188,54 +171,78 @@ internal sealed partial class CardPage : Page
             {
                 _ = await Task.Run(() => LocalCardService.PrimeContactless(reader, can))
                     .ConfigureAwait(true);
+                await this.InspectSelectedReaderAsync().ConfigureAwait(true);
                 this.ShowSuccess(Strings.Get("NfcAccessEnabled"));
             })
             .ConfigureAwait(true);
     }
 
-    private async void ChangePinButton_Click(object sender, RoutedEventArgs args)
+    private void TaskTab_Click(object sender, RoutedEventArgs args)
     {
-        if (!this.TryGetBoundCard(out string reader, out string serial))
+        PinCodeTask chosen = sender switch
+        {
+            _ when ReferenceEquals(sender, this.ChangePin1Tab) => PinCodeTask.ChangePin1,
+            _ when ReferenceEquals(sender, this.ChangePin2Tab) => PinCodeTask.ChangePin2,
+            _ when ReferenceEquals(sender, this.ResetPin1Tab) => PinCodeTask.ResetPin1,
+            _ => PinCodeTask.ResetPin2,
+        };
+
+        if (this.activeTask == chosen)
+        {
+            this.SyncTaskTabChecks();
+            return;
+        }
+
+        this.activeTask = chosen;
+        Clear(this.FirstSecretBox, this.NewSecretBox, this.ConfirmSecretBox);
+        this.ApplyActiveTaskPresentation();
+        _ = this.FirstSecretBox.Focus(FocusState.Programmatic);
+    }
+
+    private void PinEntry_Changed(object sender, RoutedEventArgs args)
+    {
+        if (sender is PasswordBox box)
+        {
+            string digits = new(box.Password.Where(char.IsAsciiDigit).ToArray());
+            if (!string.Equals(digits, box.Password, StringComparison.Ordinal))
+            {
+                box.Password = digits;
+                return;
+            }
+        }
+
+        this.UpdatePinActionEnabled();
+    }
+
+    private async void PinActionButton_Click(object sender, RoutedEventArgs args)
+    {
+        if (
+            this.activeTask is not PinCodeTask task
+            || !this.TryGetBoundCard(out string reader, out string serial)
+        )
         {
             return;
         }
 
-        PinSlot slot = SlotFrom(this.ChangeSlotBox);
-        string current = this.CurrentPinBox.Password;
-        string next = this.NewPinBox.Password;
-        string confirmation = this.NewPinConfirmationBox.Password;
-        Clear(this.CurrentPinBox, this.NewPinBox, this.NewPinConfirmationBox);
+        string first = this.FirstSecretBox.Password;
+        string next = this.NewSecretBox.Password;
+        string confirmation = this.ConfirmSecretBox.Password;
+        Clear(this.FirstSecretBox, this.NewSecretBox, this.ConfirmSecretBox);
+        this.UpdatePinActionEnabled();
+
+        PinSlot slot = task is PinCodeTask.ChangePin2 or PinCodeTask.ResetPin2
+            ? PinSlot.Pin2
+            : PinSlot.Pin1;
+        bool usesPuk = task is PinCodeTask.ResetPin1 or PinCodeTask.ResetPin2;
 
         await this.RunMutationAsync(() =>
-                LocalCardService.ChangePin(reader, serial, slot, current, next, confirmation)
+                usesPuk
+                    ? LocalCardService.UnblockPin(reader, serial, slot, first, next, confirmation)
+                    : LocalCardService.ChangePin(reader, serial, slot, first, next, confirmation)
             )
             .ConfigureAwait(true);
     }
 
-    private async void UnblockPinButton_Click(object sender, RoutedEventArgs args)
-    {
-        if (!this.TryGetBoundCard(out string reader, out string serial))
-        {
-            return;
-        }
-
-        PinSlot slot = SlotFrom(this.UnblockSlotBox);
-        string puk = this.PukBox.Password;
-        string next = this.UnblockNewPinBox.Password;
-        string confirmation = this.UnblockConfirmationBox.Password;
-        Clear(this.PukBox, this.UnblockNewPinBox, this.UnblockConfirmationBox);
-
-        await this.RunMutationAsync(() =>
-                LocalCardService.UnblockPin(reader, serial, slot, puk, next, confirmation)
-            )
-            .ConfigureAwait(true);
-    }
-
-    /// <summary>
-    /// Every activation entry keeps digits only and refreshes the marks
-    /// and the button as it is typed, so a wrong length or a mismatch
-    /// shows before anything is sent to the card.
-    /// </summary>
     private void ActivationEntry_Changed(object sender, RoutedEventArgs args)
     {
         if (sender is PasswordBox box)
@@ -251,12 +258,6 @@ internal sealed partial class CardPage : Page
         this.UpdateActivationForm();
     }
 
-    /// <summary>
-    /// Marks each entry valid, invalid or differing from its pair, and
-    /// enables the button only when the activation PIN has the card's
-    /// length and each new PIN the card asks for is valid and repeated.
-    /// The form asks only for the PINs that wait for their activation.
-    /// </summary>
     private void UpdateActivationForm()
     {
         bool askPin1 = this.snapshot?.Pin1AwaitsActivation ?? true;
@@ -299,40 +300,51 @@ internal sealed partial class CardPage : Page
             codeValid && (!askPin1 || pin1Repeated) && (!askPin2 || pin2Repeated);
     }
 
-    /// <summary>Whether the entry has a length the card accepts for its credential.</summary>
     private static bool IsPinLength(string entry, LengthRange? lengths) =>
         lengths?.Accepts(entry.Length) ?? false;
 
-    /// <summary>The most digits the card accepts for a credential.</summary>
     private static int MaximumDigits(LengthRange? lengths) => lengths?.Max ?? CommandDigitCapacity;
 
-    /// <summary>
-    /// Each PIN and PUK box takes no more digits than the inspected card
-    /// accepts for its credential, for the PIN the slot box names.
-    /// </summary>
     private void ApplyPinLimits()
     {
         LengthRange? pin1 = this.snapshot?.Pin1Lengths;
         LengthRange? pin2 = this.snapshot?.Pin2Lengths;
-        int changing = MaximumDigits(SlotFrom(this.ChangeSlotBox) == PinSlot.Pin2 ? pin2 : pin1);
-        this.CurrentPinBox.MaxLength = changing;
-        this.NewPinBox.MaxLength = changing;
-        this.NewPinConfirmationBox.MaxLength = changing;
-        int resetting = MaximumDigits(SlotFrom(this.UnblockSlotBox) == PinSlot.Pin2 ? pin2 : pin1);
-        this.PukBox.MaxLength = MaximumDigits(this.snapshot?.PukLengths);
-        this.UnblockNewPinBox.MaxLength = resetting;
-        this.UnblockConfirmationBox.MaxLength = resetting;
         this.ActivationPin1Box.MaxLength = MaximumDigits(pin1);
         this.ActivationPin1ConfirmationBox.MaxLength = MaximumDigits(pin1);
         this.ActivationPin2Box.MaxLength = MaximumDigits(pin2);
         this.ActivationPin2ConfirmationBox.MaxLength = MaximumDigits(pin2);
+        if (this.activeTask is PinCodeTask task)
+        {
+            this.ApplyTaskLimits(task);
+        }
     }
 
-    /// <summary>
-    /// A green check, a red cross, or an amber warning for a pair that
-    /// differs, each named for a screen reader. A theme without the brush
-    /// leaves the mark in the text colour.
-    /// </summary>
+    private void ApplyTaskLimits(PinCodeTask task)
+    {
+        LengthRange? firstLengths = FirstSecretLengths(this.snapshot, task);
+        LengthRange? newLengths = NewSecretLengths(this.snapshot, task);
+        this.FirstSecretBox.MaxLength = MaximumDigits(firstLengths);
+        this.NewSecretBox.MaxLength = MaximumDigits(newLengths);
+        this.ConfirmSecretBox.MaxLength = MaximumDigits(newLengths);
+    }
+
+    private static LengthRange? FirstSecretLengths(
+        LocalCardSnapshot? inspected,
+        PinCodeTask task
+    ) =>
+        task switch
+        {
+            PinCodeTask.ChangePin1 => inspected?.Pin1Lengths,
+            PinCodeTask.ChangePin2 => inspected?.Pin2Lengths,
+            PinCodeTask.ResetPin1 or PinCodeTask.ResetPin2 => inspected?.PukLengths,
+            _ => null,
+        };
+
+    private static LengthRange? NewSecretLengths(LocalCardSnapshot? inspected, PinCodeTask task) =>
+        task is PinCodeTask.ChangePin2 or PinCodeTask.ResetPin2
+            ? inspected?.Pin2Lengths
+            : inspected?.Pin1Lengths;
+
     private static void Mark(FontIcon mark, bool valid, bool differs, bool isEmpty)
     {
         mark.Visibility = isEmpty ? Visibility.Collapsed : Visibility.Visible;
@@ -358,10 +370,7 @@ internal sealed partial class CardPage : Page
         }
 
         AutomationProperties.SetName(mark, Strings.Get(description));
-        if (
-            Application.Current.Resources.TryGetValue(brush, out object? resource)
-            && resource is Brush found
-        )
+        if (LookupBrush(brush) is Brush found)
         {
             mark.Foreground = found;
         }
@@ -374,8 +383,6 @@ internal sealed partial class CardPage : Page
             return;
         }
 
-        // A PIN the card does not ask for goes out empty, so nothing the
-        // holder cannot see is sent.
         bool askPin1 = this.snapshot?.Pin1AwaitsActivation ?? true;
         bool askPin2 = this.snapshot?.Pin2AwaitsActivation ?? true;
         string activationCode = this.ActivationCodeBox.Password;
@@ -442,8 +449,6 @@ internal sealed partial class CardPage : Page
 
                 if (readers.Count == 0)
                 {
-                    // Without a card there is nothing to do here; the main
-                    // screen takes over, as it does on a first launch.
                     this.ClearCard();
                     this.StatusInfoBar.IsOpen = false;
                     if (this.Frame.CanGoBack)
@@ -470,27 +475,20 @@ internal sealed partial class CardPage : Page
 
         LocalCardSnapshot inspected = await Task.Run(() => LocalCardService.Inspect(reader))
             .ConfigureAwait(true);
-        // Entries typed for one card do not carry over to another.
         if (!string.Equals(this.snapshot?.Serial, inspected.Serial, StringComparison.Ordinal))
         {
-            Clear(
-                this.ActivationCodeBox,
-                this.ActivationPin1Box,
-                this.ActivationPin1ConfirmationBox,
-                this.ActivationPin2Box,
-                this.ActivationPin2ConfirmationBox
-            );
+            this.ClearAllSecretFields();
+            this.activeTask = null;
+            this.activationShown = false;
         }
 
         this.ShowInspected(inspected);
         this.StatusInfoBar.IsOpen = false;
     }
 
-    /// <summary>The page for an inspected card: its sections, heading and form.</summary>
     private void ShowInspected(LocalCardSnapshot inspected)
     {
         this.snapshot = inspected;
-        // The code box takes no more digits than the card's code has.
         if (inspected.ActivationCodeLength is int codeLength)
         {
             this.ActivationCodeBox.MaxLength = codeLength;
@@ -500,42 +498,26 @@ internal sealed partial class CardPage : Page
         this.UpdateActivationForm();
         this.ManagementPanel.IsHitTestVisible = true;
         this.ManagementPanel.Opacity = 1;
-        this.ShowActivationState(inspected);
+        this.ShowCardSections(inspected);
     }
 
-    /// <summary>
-    /// A contactless card without a stored access number: only the entry
-    /// that primes it; nothing else on the page applies before that.
-    /// </summary>
     private void ShowContactlessPrimingOnly()
     {
         this.NfcExpander.Visibility = Visibility.Visible;
-        this.ChangePinExpander.Visibility = Visibility.Collapsed;
-        this.UnblockPinExpander.Visibility = Visibility.Collapsed;
-        this.ActivationPanel.Visibility = Visibility.Collapsed;
+        this.NfcExpander.IsExpanded = true;
+        this.PinCodesPanel.Visibility = Visibility.Collapsed;
+        this.ActivationBorder.Visibility = Visibility.Collapsed;
     }
 
-    /// <summary>
-    /// A card that waits for its activation gets the activation section
-    /// alone, opened: activation sets both PINs, so a PIN change, reset or
-    /// contactless setup has no place before it. An activated card gets
-    /// those, and the activation section goes, since the card service
-    /// refuses activation on it. An inspected card in an unknown state
-    /// shows every section. Without an inspected card nothing that depends
-    /// on the card is shown; the heading is named from the same inspection
-    /// that shows the section. The activation section takes the focus only
-    /// when it appears, so a re-inspection while the holder types, or after
-    /// a refused attempt, leaves the focus alone.
-    /// </summary>
-    private void ShowActivationState(LocalCardSnapshot? inspected)
+    private void ShowCardSections(LocalCardSnapshot? inspected)
     {
         if (inspected is null)
         {
             this.NfcExpander.Visibility = Visibility.Collapsed;
-            this.ChangePinExpander.Visibility = Visibility.Collapsed;
-            this.UnblockPinExpander.Visibility = Visibility.Collapsed;
-            this.ActivationPanel.Visibility = Visibility.Collapsed;
+            this.PinCodesPanel.Visibility = Visibility.Collapsed;
+            this.ActivationBorder.Visibility = Visibility.Collapsed;
             this.activationShown = false;
+            this.activeTask = null;
             return;
         }
 
@@ -548,17 +530,336 @@ internal sealed partial class CardPage : Page
         );
         this.ActivationHeading.Text = title;
         AutomationProperties.SetName(this.ActivationPanel, title);
+
         Visibility managing = unactivated ? Visibility.Collapsed : Visibility.Visible;
         this.NfcExpander.Visibility = managing;
-        this.ChangePinExpander.Visibility = managing;
-        this.UnblockPinExpander.Visibility = managing;
-        this.ActivationPanel.Visibility = activated ? Visibility.Collapsed : Visibility.Visible;
+        this.NfcExpander.IsExpanded = false;
+        this.PinCodesPanel.Visibility = managing;
+        this.ActivationBorder.Visibility = activated ? Visibility.Collapsed : Visibility.Visible;
+
+        if (!unactivated)
+        {
+            this.ConfigurePinCodesPanel(inspected);
+        }
+
         if (unactivated && !this.activationShown)
         {
             _ = this.ActivationCodeBox.Focus(FocusState.Programmatic);
         }
 
         this.activationShown = unactivated;
+    }
+
+    private void ConfigurePinCodesPanel(LocalCardSnapshot inspected)
+    {
+        // Critical 1-try-floor recovery banner
+        if (inspected.NeedsRecovery)
+        {
+            (string line1, string line2) =
+                inspected.PukOnLastTry
+                    ? (Strings.Get("RecoveryPukLine1"), Strings.Get("RecoveryPukLine2"))
+                : inspected.Pin1BelowFloor
+                    ? (Strings.Get("RecoveryPin1Line1"), Strings.Get("RecoveryPin1Line2"))
+                : (Strings.Get("RecoveryPin2Line1"), Strings.Get("RecoveryPin2Line2"));
+            this.RecoveryLine1Text.Text = line1;
+            this.RecoveryLine2Text.Text = line2;
+            this.RecoveryPanel.Visibility = Visibility.Visible;
+        }
+        else
+        {
+            this.RecoveryPanel.Visibility = Visibility.Collapsed;
+        }
+
+        // EstEID 2025 initial PIN 2 notice
+        this.CardPagePin2Notice.Visibility =
+            inspected.Pin2RequiresChangeBeforeSigning && !inspected.NeedsRecovery
+                ? Visibility.Visible
+                : Visibility.Collapsed;
+
+        // Allowed tasks for current retry health
+        List<PinCodeTask> allowed = AllowedTasksFor(inspected);
+        bool showPin1Change = allowed.Contains(PinCodeTask.ChangePin1);
+        bool showPin2Change = allowed.Contains(PinCodeTask.ChangePin2);
+        bool showPin1Reset = allowed.Contains(PinCodeTask.ResetPin1);
+        bool showPin2Reset = allowed.Contains(PinCodeTask.ResetPin2);
+
+        SetTabVisibility(this.ChangePin1Tab, this.ChangePin1Col, showPin1Change);
+        SetTabVisibility(this.ChangePin2Tab, this.ChangePin2Col, showPin2Change);
+        SetTabVisibility(this.ResetPin1Tab, this.ResetPin1Col, showPin1Reset);
+        SetTabVisibility(this.ResetPin2Tab, this.ResetPin2Col, showPin2Reset);
+
+        if (allowed.Count == 0)
+        {
+            this.activeTask = null;
+            Clear(this.FirstSecretBox, this.NewSecretBox, this.ConfirmSecretBox);
+            this.TaskTabsContainer.Visibility = Visibility.Collapsed;
+            this.PinFormPanel.Visibility = Visibility.Collapsed;
+        }
+        else
+        {
+            PinCodeTask? requested = this.requestedTask;
+            this.requestedTask = null;
+            if (requested is PinCodeTask chosen && allowed.Contains(chosen))
+            {
+                this.activeTask = chosen;
+            }
+            else if (this.activeTask is not PinCodeTask current || !allowed.Contains(current))
+            {
+                this.activeTask = DefaultTaskFor(inspected, allowed);
+                Clear(this.FirstSecretBox, this.NewSecretBox, this.ConfirmSecretBox);
+            }
+
+            this.TaskTabsContainer.Visibility = Visibility.Visible;
+            this.PinFormPanel.Visibility = Visibility.Visible;
+            this.ApplyActiveTaskPresentation();
+        }
+
+        this.UpdateAttemptsFooter(inspected);
+    }
+
+    private static List<PinCodeTask> AllowedTasksFor(LocalCardSnapshot inspected)
+    {
+        if (inspected.PukOnLastTry)
+        {
+            List<PinCodeTask> changes = [];
+            if (inspected.CanChangePin1)
+            {
+                changes.Add(PinCodeTask.ChangePin1);
+            }
+
+            if (inspected.CanChangePin2)
+            {
+                changes.Add(PinCodeTask.ChangePin2);
+            }
+
+            return changes;
+        }
+
+        if (inspected.Pin1BelowFloor || inspected.Pin2BelowFloor)
+        {
+            return [PinCodeTask.ResetPin1, PinCodeTask.ResetPin2];
+        }
+
+        return
+        [
+            PinCodeTask.ChangePin1,
+            PinCodeTask.ChangePin2,
+            PinCodeTask.ResetPin1,
+            PinCodeTask.ResetPin2,
+        ];
+    }
+
+    private static PinCodeTask DefaultTaskFor(
+        LocalCardSnapshot inspected,
+        List<PinCodeTask> allowed
+    )
+    {
+        if (inspected.Pin2BelowFloor && allowed.Contains(PinCodeTask.ResetPin2))
+        {
+            return PinCodeTask.ResetPin2;
+        }
+
+        if (inspected.Pin1BelowFloor && allowed.Contains(PinCodeTask.ResetPin1))
+        {
+            return PinCodeTask.ResetPin1;
+        }
+
+        if (inspected.Pin2RequiresChangeBeforeSigning && allowed.Contains(PinCodeTask.ChangePin2))
+        {
+            return PinCodeTask.ChangePin2;
+        }
+
+        return allowed[0];
+    }
+
+    private static void SetTabVisibility(ToggleButton tab, ColumnDefinition column, bool visible)
+    {
+        tab.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
+        column.Width = visible ? new GridLength(1, GridUnitType.Star) : new GridLength(0);
+    }
+
+    private void SyncTaskTabChecks()
+    {
+        this.ChangePin1Tab.IsChecked = this.activeTask == PinCodeTask.ChangePin1;
+        this.ChangePin2Tab.IsChecked = this.activeTask == PinCodeTask.ChangePin2;
+        this.ResetPin1Tab.IsChecked = this.activeTask == PinCodeTask.ResetPin1;
+        this.ResetPin2Tab.IsChecked = this.activeTask == PinCodeTask.ResetPin2;
+    }
+
+    private void ApplyActiveTaskPresentation()
+    {
+        this.SyncTaskTabChecks();
+        if (this.activeTask is not PinCodeTask task)
+        {
+            this.PinActionButton.IsEnabled = false;
+            return;
+        }
+
+        (string firstKey, string newKey, string confirmKey, string actionKey) = task switch
+        {
+            PinCodeTask.ChangePin1 => (
+                "CurrentPin1Field",
+                "NewPin1Field",
+                "RepeatPin1Field",
+                "ChangePin1Action"
+            ),
+            PinCodeTask.ChangePin2 => (
+                "CurrentPin2Field",
+                "NewPin2Field",
+                "RepeatPin2Field",
+                "ChangePin2Action"
+            ),
+            PinCodeTask.ResetPin1 => (
+                "PukField",
+                "NewPin1Field",
+                "RepeatPin1Field",
+                "ResetPin1Action"
+            ),
+            _ => ("PukField", "NewPin2Field", "RepeatPin2Field", "ResetPin2Action"),
+        };
+
+        string firstLabel = Strings.Get(firstKey);
+        string newLabel = Strings.Get(newKey);
+        string confirmLabel = Strings.Get(confirmKey);
+        string actionLabel = Strings.Get(actionKey);
+
+        this.FirstSecretBox.Header = firstLabel;
+        AutomationProperties.SetName(this.FirstSecretBox, firstLabel);
+        this.NewSecretBox.Header = newLabel;
+        AutomationProperties.SetName(this.NewSecretBox, newLabel);
+        this.ConfirmSecretBox.Header = confirmLabel;
+        AutomationProperties.SetName(this.ConfirmSecretBox, confirmLabel);
+        this.PinActionButton.Content = actionLabel;
+        AutomationProperties.SetName(this.PinActionButton, actionLabel);
+
+        this.ApplyTaskLimits(task);
+        this.UpdatePinActionEnabled();
+    }
+
+    private void UpdatePinActionEnabled()
+    {
+        if (
+            this.snapshot is not LocalCardSnapshot inspected
+            || this.activeTask is not PinCodeTask task
+        )
+        {
+            this.PinActionButton.IsEnabled = false;
+            return;
+        }
+
+        string first = this.FirstSecretBox.Password;
+        string next = this.NewSecretBox.Password;
+        string confirm = this.ConfirmSecretBox.Password;
+        bool usesPuk = task is PinCodeTask.ResetPin1 or PinCodeTask.ResetPin2;
+        bool firstOk = IsPinLength(first, FirstSecretLengths(inspected, task));
+        bool nextOk = IsPinLength(next, NewSecretLengths(inspected, task));
+        bool matches = string.Equals(next, confirm, StringComparison.Ordinal);
+        bool differs = usesPuk || !string.Equals(first, next, StringComparison.Ordinal);
+        this.PinActionButton.IsEnabled = !this.busy && firstOk && nextOk && matches && differs;
+    }
+
+    private void UpdateAttemptsFooter(LocalCardSnapshot inspected)
+    {
+        this.AttemptsEntriesPanel.Children.Clear();
+        byte limit = inspected.EffectiveRetryLimit;
+
+        List<(string Text, bool Critical)> entries = [];
+        AddAttemptEntry(
+            entries,
+            Strings.Get("Pin1Label"),
+            inspected.Pin1,
+            limit,
+            inspected.Pin1BelowFloor
+        );
+        AddAttemptEntry(
+            entries,
+            Strings.Get("Pin2Label"),
+            inspected.Pin2,
+            limit,
+            inspected.Pin2BelowFloor
+        );
+        AddAttemptEntry(
+            entries,
+            Strings.Get("PukField"),
+            inspected.Puk,
+            limit,
+            inspected.PukOnLastTry
+                || string.Equals(inspected.Puk?.State, "locked", StringComparison.Ordinal)
+        );
+
+        if (entries.Count == 0)
+        {
+            this.AttemptsPanel.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        Brush? criticalBrush = LookupBrush("SystemFillColorCriticalBrush");
+        Brush? secondaryBrush = LookupBrush("TextFillColorSecondaryBrush");
+        Style? captionStyle =
+            Application.Current.Resources.TryGetValue("CaptionTextBlockStyle", out object? style)
+            && style is Style foundStyle
+                ? foundStyle
+                : null;
+
+        foreach ((string text, bool critical) in entries)
+        {
+            TextBlock entryBlock = new()
+            {
+                Text = text,
+                Foreground = critical ? criticalBrush : secondaryBrush,
+            };
+            if (captionStyle is not null)
+            {
+                entryBlock.Style = captionStyle;
+            }
+
+            this.AttemptsEntriesPanel.Children.Add(entryBlock);
+        }
+
+        this.AttemptsPanel.Visibility = Visibility.Visible;
+    }
+
+    private static void AddAttemptEntry(
+        List<(string Text, bool Critical)> entries,
+        string name,
+        CredentialStatus? status,
+        byte limit,
+        bool critical
+    )
+    {
+        if (status is null)
+        {
+            return;
+        }
+
+        string? value;
+        if (string.Equals(status.State, "verified", StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        if (string.Equals(status.State, "ready", StringComparison.Ordinal))
+        {
+            if (status.AttemptsRemaining is not byte retries || retries >= limit)
+            {
+                return;
+            }
+
+            value =
+                retries == 0
+                    ? Strings.Get("AttemptsBlocked")
+                    : string.Create(CultureInfo.CurrentCulture, $"{retries}/{limit}");
+        }
+        else if (string.Equals(status.State, "locked", StringComparison.Ordinal))
+        {
+            value = Strings.Get("AttemptsBlocked");
+        }
+        else
+        {
+            value = Strings.Get("AttemptsUnknown");
+        }
+
+        entries.Add(($"{name} {value}", critical));
     }
 
     private async Task RunMutationAsync(Func<MutationResult> operation)
@@ -593,8 +894,6 @@ internal sealed partial class CardPage : Page
         }
         catch (NativeRappException error) when (error.Code == "access_number_required")
         {
-            // A card on the contactless antenna, not yet primed: the page's
-            // contactless entry is the way in, alone and without a notice.
             this.StatusInfoBar.IsOpen = false;
             this.ShowContactlessPrimingOnly();
         }
@@ -627,23 +926,24 @@ internal sealed partial class CardPage : Page
 
     private string? SelectedReader() => this.ReaderComboBox.SelectedItem as string;
 
-    private static PinSlot SlotFrom(ComboBox box) =>
-        box.SelectedIndex == 1 ? PinSlot.Pin2 : PinSlot.Pin1;
+    private static Brush? LookupBrush(string key) =>
+        Application.Current.Resources.TryGetValue(key, out object? resource)
+        && resource is Brush brush
+            ? brush
+            : null;
 
-    /// <summary>
-    /// Names the new-PIN field and its repeat after the PIN the slot box
-    /// holds: "New Basic PIN 1" and "Basic PIN 1 again", or the PIN 2 pair.
-    /// </summary>
-    private static void LabelPinFields(ComboBox slotBox, PasswordBox newBox, PasswordBox repeatBox)
-    {
-        bool pin2 = SlotFrom(slotBox) == PinSlot.Pin2;
-        string newLabel = Strings.Get(pin2 ? "NewPin2Field" : "NewPin1Field");
-        string repeatLabel = Strings.Get(pin2 ? "RepeatPin2Field" : "RepeatPin1Field");
-        newBox.Header = newLabel;
-        AutomationProperties.SetName(newBox, newLabel);
-        repeatBox.Header = repeatLabel;
-        AutomationProperties.SetName(repeatBox, repeatLabel);
-    }
+    private void ClearAllSecretFields() =>
+        Clear(
+            this.CanBox,
+            this.FirstSecretBox,
+            this.NewSecretBox,
+            this.ConfirmSecretBox,
+            this.ActivationCodeBox,
+            this.ActivationPin1Box,
+            this.ActivationPin1ConfirmationBox,
+            this.ActivationPin2Box,
+            this.ActivationPin2ConfirmationBox
+        );
 
     private static void Clear(params PasswordBox[] boxes)
     {
@@ -656,9 +956,10 @@ internal sealed partial class CardPage : Page
     private void ClearCard()
     {
         this.snapshot = null;
+        this.ClearAllSecretFields();
         this.ManagementPanel.IsHitTestVisible = false;
         this.ManagementPanel.Opacity = 0.6;
-        this.ShowActivationState(null);
+        this.ShowCardSections(null);
     }
 
     private void SetBusy(bool busy)
@@ -667,6 +968,7 @@ internal sealed partial class CardPage : Page
         this.ActionRoot.IsHitTestVisible = !busy;
         this.BusyOverlay.Visibility = busy ? Visibility.Visible : Visibility.Collapsed;
         this.BusyOverlay.IsHitTestVisible = busy;
+        this.UpdatePinActionEnabled();
     }
 
     private void ShowSuccess(string message) => this.ShowStatus(InfoBarSeverity.Success, message);
