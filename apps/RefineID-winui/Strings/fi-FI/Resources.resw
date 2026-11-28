@@ -345,6 +345,27 @@
   <data name="SignatureDidNotVerify" xml:space="preserve">
     <value>{0}: allekirjoituksen tarkastus ei onnistunut</value>
   </data>
+  <data name="DocumentSignedDevelopment" xml:space="preserve">
+    <value>{0} allekirjoitettu (kehitysversio)</value>
+  </data>
+  <data name="UnexpectedOperationError" xml:space="preserve">
+    <value>Toimintoa ei voitu suorittaa.</value>
+  </data>
+  <data name="NoFilesDropped" xml:space="preserve">
+    <value>Pudota tiedostoja kansioiden sijaan.</value>
+  </data>
+  <data name="PinPromptSummarySingle" xml:space="preserve">
+    <value>{0} — {1} ({2})</value>
+  </data>
+  <data name="PinPromptSummaryBatch" xml:space="preserve">
+    <value>{0} — {1} tiedostoa ({2})</value>
+  </data>
+  <data name="ReaderSelectorBox.AutomationProperties.Name" xml:space="preserve">
+    <value>Kortinlukija</value>
+  </data>
+  <data name="DocumentDropBox.AutomationProperties.Name" xml:space="preserve">
+    <value>Asiakirjat</value>
+  </data>
   <data name="CardServiceNotInstalled" xml:space="preserve">
     <value>Korttipalvelua ei ole asennettu.</value>
   </data>

@@ -37,9 +37,9 @@ use refineid_auth::{
     PinReferenceScheme, PinStatus, Puk, UnvalidatedSecret,
 };
 use refineid_card_manager_core::card_pin::{
-    ActivateOptions, ActivatePreflightOutcome, ActivationEvidence, ActivationInput,
-    ChangePinCredentials, ChangePinOptions, PinActivation, PinManageSlot, UnblockPinOptions,
-    UnblockPinTarget,
+    ActivateOptions, ActivatePreflightOutcome, ActivationEvidence, ActivationInput, CardPinError,
+    ChangePinCredentials, ChangePinOptions, PIN2_CHANGE_NOTICE, PinActivation, PinManageSlot,
+    UnblockPinOptions, UnblockPinTarget,
 };
 use refineid_card_manager_core::service::{self, CardSnapshot, ContactlessSnapshot};
 use refineid_doc_sign::document::Format;
@@ -662,7 +662,7 @@ unsafe fn sign_documents_inner(
             "A PDF signature needs a .pdf file; other files go into a container.",
         ));
     }
-    let source = if reader_filter.is_some() {
+    let source = if reader_filter.is_some() || expected_serial.is_some() {
         SigningSource::Reader
     } else {
         current_source()
@@ -701,12 +701,20 @@ unsafe fn sign_documents_inner(
         .map_err(|error| sign_error_to_api_failure(&error))
 }
 
+fn card_pin_error_to_api_failure(fallback_code: &'static str, error: &CardPinError) -> ApiFailure {
+    match error {
+        CardPinError::Pin2ChangeRequired => {
+            ApiFailure::new("pin2_change_required", PIN2_CHANGE_NOTICE)
+        }
+        _ => ApiFailure::new(fallback_code, error.to_string()),
+    }
+}
+
 fn sign_error_to_api_failure(error: &DocumentSignError) -> ApiFailure {
     match error {
-        DocumentSignError::Reader(ReaderSignError::Pin2ChangeRequired) => ApiFailure::new(
-            "pin2_change_required",
-            "Change PIN 2 so you can sign documents.",
-        ),
+        DocumentSignError::Reader(ReaderSignError::Pin2ChangeRequired) => {
+            ApiFailure::new("pin2_change_required", PIN2_CHANGE_NOTICE)
+        }
         DocumentSignError::Reader(ReaderSignError::DisplayedCard(_)) => {
             ApiFailure::new("card_changed", error.to_string())
         }
@@ -714,6 +722,9 @@ fn sign_error_to_api_failure(error: &DocumentSignError) -> ApiFailure {
             "access_number_required",
             "The card on the contactless reader needs its access number once.",
         ),
+        DocumentSignError::LocalBindingOnPhone => {
+            ApiFailure::new("invalid_args", error.to_string())
+        }
         _ => ApiFailure::new("sign_failed", error.to_string()),
     }
 }
@@ -784,12 +795,10 @@ fn inspect_over_contactless(
         Ok(Some(can)) => service::inspect_contactless(Some(filter), &can)
             .map(CardSnapshotDto::from)
             .map_err(|error| match error {
-                refineid_card_manager_core::card_pin::CardPinError::AccessNumberRejected(_) => {
-                    ApiFailure::new(
-                        "access_number_required",
-                        "The stored access number does not open this card; enter the card's own.",
-                    )
-                }
+                CardPinError::AccessNumberRejected(_) => ApiFailure::new(
+                    "access_number_required",
+                    "The stored access number does not open this card; enter the card's own.",
+                ),
                 other => ApiFailure::new("card_inspection_failed", other.to_string()),
             }),
         Ok(None) => Err(ApiFailure::new(
@@ -933,7 +942,7 @@ pub unsafe extern "C" fn refineid_settings_change_pin(
                 reader_filter: Some(reader),
             },
         )
-        .map_err(|error| ApiFailure::new("change_pin_failed", error.to_string()))?;
+        .map_err(|error| card_pin_error_to_api_failure("change_pin_failed", &error))?;
         Ok(change_result(report.outcome, report.slot))
     })
 }
@@ -1002,7 +1011,7 @@ pub unsafe extern "C" fn refineid_settings_unblock_pin(
                 reader_filter: Some(reader),
             },
         )
-        .map_err(|error| ApiFailure::new("unblock_pin_failed", error.to_string()))?;
+        .map_err(|error| card_pin_error_to_api_failure("unblock_pin_failed", &error))?;
         Ok(unblock_result(report.outcome, report.slot))
     })
 }

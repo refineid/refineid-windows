@@ -103,8 +103,10 @@
                                 >
                                     <ComboBox
                                         x:Name="ReaderSelectorBox"
+                                        x:Uid="ReaderSelectorBox"
                                         MaxWidth="160"
                                         AutomationProperties.AutomationId="MainReaderComboBox"
+                                        AutomationProperties.Name="Card reader"
                                         SelectionChanged="ReaderSelectorBox_SelectionChanged"
                                         Visibility="Collapsed"
                                     />
@@ -233,7 +235,7 @@
                         x:Uid="Pin2ChangeRequiredNotice"
                         HorizontalAlignment="Center"
                         VerticalAlignment="Center"
-                        Foreground="#D97706"
+                        Foreground="{ThemeResource SystemFillColorCautionBrush}"
                         Text="Change PIN 2 so you can sign documents."
                         TextAlignment="Center"
                         TextWrapping="WrapWholeWords"
@@ -243,9 +245,11 @@
                 <!--  Document drop area and queued pile matching macOS StatusDocumentSection  -->
                 <Border
                     x:Name="DocumentDropBox"
+                    x:Uid="DocumentDropBox"
                     Padding="10"
                     AllowDrop="True"
                     AutomationProperties.AutomationId="DocumentDropArea"
+                    AutomationProperties.Name="Documents"
                     Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
                     BorderBrush="{ThemeResource ControlStrokeColorDefaultBrush}"
                     BorderThickness="1"

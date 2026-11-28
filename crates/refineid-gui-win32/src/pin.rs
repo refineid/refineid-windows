@@ -133,6 +133,8 @@ pub enum PinJob {
 /// Structured PIN status panel: one field per UI row.
 #[derive(Debug, Clone)]
 pub struct PinStatusView {
+    /// Reader name the status view was read from.
+    pub reader: String,
     /// Holder rendering.
     pub holder: String,
     /// Card serial rendering.
@@ -157,6 +159,7 @@ pub fn read_status_view(reader: &str) -> Result<PinStatusView, String> {
     let filter = service::reader_filter(reader.to_owned());
     let snapshot = service::inspect(Some(&filter)).map_err(|error| short_error(&error))?;
     Ok(PinStatusView {
+        reader: snapshot.reader.clone(),
         holder: snapshot.person.clone(),
         serial: snapshot.serial.as_str().to_owned(),
         pin1: StateText {
@@ -243,16 +246,20 @@ pub fn prepare(
     }
 }
 
-/// Run a prepared job against one reader. When `expected_serial` is
-/// supplied from the displayed status view, the card service verifies the
-/// live card matches that serial before any credential command goes out.
-pub fn run_job(job: PinJob, reader: &str, expected_serial: Option<&str>) -> Result<String, String> {
+/// Run a prepared job against one reader. The caller supplies the displayed
+/// card serial captured before credential entry so the card service verifies
+/// the live card matches before any credential command goes out.
+pub fn run_job(job: PinJob, reader: &str, expected_serial: &str) -> Result<String, String> {
+    if expected_serial.is_empty() {
+        return Err(String::from(
+            "Card status must be read before running a PIN operation.",
+        ));
+    }
+    let serial = TokenSerial::new(expected_serial.to_owned());
     match job {
-        PinJob::Change(credentials) => run_change(credentials, reader, expected_serial),
-        PinJob::Unblock { puk, new } => run_unblock(puk, new, reader, expected_serial),
-        PinJob::Activate { code, pin1, pin2 } => {
-            run_activate(reader, expected_serial, code, pin1, pin2)
-        }
+        PinJob::Change(credentials) => run_change(credentials, reader, &serial),
+        PinJob::Unblock { puk, new } => run_unblock(puk, new, reader, &serial),
+        PinJob::Activate { code, pin1, pin2 } => run_activate(reader, &serial, code, pin1, pin2),
     }
 }
 
@@ -506,27 +513,16 @@ fn zeroize_all(fields: &mut [Vec<u8>]) {
     }
 }
 
-fn bound_serial_for(reader: &str, expected_serial: Option<&str>) -> Result<TokenSerial, String> {
-    if let Some(serial) = expected_serial.filter(|value| !value.is_empty()) {
-        return Ok(TokenSerial::new(serial.to_owned()));
-    }
-    let filter = service::reader_filter(reader.to_owned());
-    Ok(service::inspect(Some(&filter))
-        .map_err(|error| op_error(&error))?
-        .serial)
-}
-
 fn run_change(
     credentials: ChangePinCredentials,
     reader: &str,
-    expected_serial: Option<&str>,
+    serial: &TokenSerial,
 ) -> Result<String, String> {
-    let serial = bound_serial_for(reader, expected_serial)?;
     let options = ChangePinOptions {
         credentials,
         reader_filter: Some(reader.to_owned()),
     };
-    let report = service::change_pin(&serial, options).map_err(|error| op_error(&error))?;
+    let report = service::change_pin(serial, options).map_err(|error| op_error(&error))?;
     Ok(render_change(&report))
 }
 
@@ -534,27 +530,25 @@ fn run_unblock(
     puk: Puk,
     new: UnblockPinTarget,
     reader: &str,
-    expected_serial: Option<&str>,
+    serial: &TokenSerial,
 ) -> Result<String, String> {
-    let serial = bound_serial_for(reader, expected_serial)?;
     let options = UnblockPinOptions {
         puk,
         new_pin: new,
         reader_filter: Some(reader.to_owned()),
     };
-    let report = service::unblock_pin(&serial, options).map_err(|error| op_error(&error))?;
+    let report = service::unblock_pin(serial, options).map_err(|error| op_error(&error))?;
     Ok(render_unblock(&report))
 }
 
 fn run_activate(
     reader: &str,
-    expected_serial: Option<&str>,
+    serial: &TokenSerial,
     code: ActivationInput,
     pin1: Option<Pin1>,
     pin2: Option<Pin2>,
 ) -> Result<String, String> {
     let filter = service::reader_filter(reader.to_owned());
-    let serial = bound_serial_for(reader, expected_serial)?;
     let options = ActivateOptions {
         activation_code: code,
         new_pin1: pin1,
@@ -562,7 +556,7 @@ fn run_activate(
         allow_reactivate: false,
     };
     let report =
-        service::activate(&serial, Some(&filter), options).map_err(|error| op_error(&error))?;
+        service::activate(serial, Some(&filter), options).map_err(|error| op_error(&error))?;
     Ok(render_activate(&report))
 }
 

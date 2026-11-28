@@ -2,6 +2,7 @@
 //! Identity screen backend: one-shot snapshot reads, rendered for display.
 //! Read-only; the photo path runs PACE with the operator-supplied CAN.
 use refineid_auth::PinStatus;
+use refineid_card_manager_core::card_pin::PIN2_CHANGE_NOTICE;
 use refineid_card_manager_core::service::{self, CardSnapshot};
 use refineid_emrtd::{CardFaceImage, EmrtdOps as _, ImageFormat};
 use refineid_pace::{Can, CanError, SmTransport, UnvalidatedCan, read_card_access, run_pace};
@@ -84,7 +85,7 @@ impl CardAttention {
     pub const fn notice(self) -> &'static str {
         match self {
             Self::Ready => "",
-            Self::ChangePin2BeforeSigning => "Change PIN 2 so you can sign documents.",
+            Self::ChangePin2BeforeSigning => PIN2_CHANGE_NOTICE,
             Self::ResetPin1 => {
                 "RefineID does not use Basic PIN 1 on the last attempt. Reset Basic PIN 1 with the PUK, or use other software."
             }
@@ -155,11 +156,7 @@ pub fn format_view(view: &IdentityView) -> String {
     line(&mut out, "Signature PIN 2", &view.pin2.text);
     line(&mut out, "PUK", &view.puk.text);
     if view.pin2_requires_change_before_signing {
-        line(
-            &mut out,
-            "Notice",
-            "Change PIN 2 so you can sign documents.",
-        );
+        line(&mut out, "Notice", PIN2_CHANGE_NOTICE);
     }
     out
 }

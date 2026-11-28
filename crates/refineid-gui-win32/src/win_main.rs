@@ -49,6 +49,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::{HSTRING, PCWSTR, PWSTR, w};
 
 use refineid_auth::{CardPinLengths, PinReferenceScheme};
+use refineid_card_manager_core::card_pin::PIN2_CHANGE_NOTICE;
 use refineid_doc_sign::document::Format;
 use refineid_doc_sign::identity::CommonName;
 use refineid_doc_sign::pades::StampLanguage;
@@ -102,9 +103,11 @@ const TABS: [&str; 5] = ["Status", "Identity", "PIN", "Document", "Remote"];
 const STATUSBAR_HEIGHT: i32 = 24;
 const PIN_TAB_INDEX: usize = 2;
 const DOC_TAB_INDEX: usize = 3;
+const PIN_MODE_CHANGE_PIN1: usize = 0;
 const PIN_MODE_CHANGE_PIN2: usize = 1;
 const PIN_MODE_UNBLOCK_PIN1: usize = 2;
 const PIN_MODE_UNBLOCK_PIN2: usize = 3;
+const PIN_MODE_ACTIVATE: usize = 4;
 const DOC_NOTICE_X: i32 = 230;
 const DOC_NOTICE_Y: i32 = 166;
 const DOC_NOTICE_WIDTH: i32 = 330;
@@ -113,7 +116,6 @@ const DOC_OPEN_PINS_X: i32 = 70;
 const DOC_OPEN_PINS_Y: i32 = 162;
 const DOC_OPEN_PINS_WIDTH: i32 = 150;
 const DOC_OPEN_PINS_HEIGHT: i32 = 30;
-const PIN2_CHANGE_NOTICE: &str = "Change PIN 2 so you can sign documents.";
 
 // macOS-aligned clean desktop surface palette (Win32 COLORREF: B-G-R bytes).
 const BG_PAGE: u32 = 0x00F7_F5F5; // #F5F5F7 neutral surface
@@ -201,6 +203,9 @@ struct AppState {
     pin2_requires_change: bool,
     /// Attention/recovery state for the inspected local card.
     card_attention: identity::CardAttention,
+    /// Last card serial + attention tuple for which the PIN mode was auto-selected,
+    /// so periodic refreshes never override a user's explicit mode choice.
+    last_pin_attention: Option<(String, identity::CardAttention, bool)>,
     doc_file: HWND,
     doc_format: HWND,
     doc_pin: HWND,
@@ -261,6 +266,20 @@ enum InboxItem {
     PairDone(String, bool),
 }
 static INBOX: Mutex<Option<InboxItem>> = Mutex::new(None);
+
+fn inbox_post(item: InboxItem) {
+    let mut guard = INBOX
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    *guard = Some(item);
+}
+
+fn inbox_take() -> Option<InboxItem> {
+    INBOX
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .take()
+}
 
 /// Build the full window tree invisibly and tear it down again.
 /// Proves every control, font, and brush constructs without a
@@ -383,41 +402,76 @@ fn smoke() {
 /// `prepare` never touches the card, so this burns no retries.
 fn smoke_selftest() {
     let cases: &[(usize, &[&[u8]], bool)] = &[
-        (0, &[b"1234", b"5678", b"5678"], true),
-        (0, &[b"1234", b"5678", b"8765"], false),
-        (0, &[b"12", b"5678", b"5678"], false),
-        (0, &[b"12ab", b"5678", b"5678"], false),
-        (1, &[b"123456", b"654321", b"654321"], true),
-        (1, &[b"1234", b"654321", b"654321"], false),
+        (PIN_MODE_CHANGE_PIN1, &[b"1234", b"5678", b"5678"], true),
+        (PIN_MODE_CHANGE_PIN1, &[b"1234", b"5678", b"8765"], false),
+        (PIN_MODE_CHANGE_PIN1, &[b"12", b"5678", b"5678"], false),
+        (PIN_MODE_CHANGE_PIN1, &[b"12ab", b"5678", b"5678"], false),
+        (
+            PIN_MODE_CHANGE_PIN2,
+            &[b"123456", b"654321", b"654321"],
+            true,
+        ),
+        (
+            PIN_MODE_CHANGE_PIN2,
+            &[b"1234", b"654321", b"654321"],
+            false,
+        ),
         (
             PIN_MODE_UNBLOCK_PIN1,
             &[b"12345678", b"1111", b"1111"],
             true,
         ),
-        (2, &[b"1234", b"1111", b"1111"], false),
-        (3, &[b"12345678", b"222222", b"222222"], true),
         (
-            4,
+            PIN_MODE_UNBLOCK_PIN1,
+            &[b"1234567", b"1111", b"1111"],
+            false,
+        ),
+        (PIN_MODE_UNBLOCK_PIN1, &[b"1234", b"1111", b"1111"], false),
+        (
+            PIN_MODE_UNBLOCK_PIN2,
+            &[b"12345678", b"222222", b"222222"],
+            true,
+        ),
+        (
+            PIN_MODE_ACTIVATE,
             &[b"1234567", b"1111", b"1111", b"222222", b"222222"],
             true,
         ),
         (
-            4,
+            PIN_MODE_ACTIVATE,
             &[b"1234567", b"1111", b"1111", b"222222", b"333333"],
             false,
         ),
         (
-            4,
+            PIN_MODE_ACTIVATE,
             &[b"12345", b"1111", b"1111", b"222222", b"222222"],
             false,
         ),
-        (9, &[b"1234"], false),
+        (pin::MODES.len(), &[b"1234"], false),
     ];
     let lengths = CardPinLengths::not_listed(PinReferenceScheme::Citizen);
+    let estonian_lengths = CardPinLengths::not_listed(PinReferenceScheme::Estonian);
+    let estonian_cases: &[(usize, &[&[u8]], bool)] = &[
+        (PIN_MODE_CHANGE_PIN2, &[b"12345", b"54321", b"54321"], true),
+        (PIN_MODE_CHANGE_PIN2, &[b"1234", b"54321", b"54321"], false),
+    ];
     let mut failures = 0;
     for (index, (mode, fields, want_ok)) in cases.iter().enumerate() {
         let buffers: Vec<Vec<u8>> = fields.iter().map(|field| field.to_vec()).collect();
         let got_ok = pin::prepare(*mode, buffers, &lengths).is_ok();
+        let pass = got_ok == *want_ok;
+        if !pass {
+            failures += 1;
+        }
+        println!(
+            "SELFTEST case{index} mode={mode} want_ok={want_ok} got_ok={got_ok} {}",
+            if pass { "PASS" } else { "FAIL" }
+        );
+    }
+    for (offset, (mode, fields, want_ok)) in estonian_cases.iter().enumerate() {
+        let index = cases.len().saturating_add(offset);
+        let buffers: Vec<Vec<u8>> = fields.iter().map(|field| field.to_vec()).collect();
+        let got_ok = pin::prepare(*mode, buffers, &estonian_lengths).is_ok();
         let pass = got_ok == *want_ok;
         if !pass {
             failures += 1;
@@ -1442,6 +1496,7 @@ fn on_create(main: HWND) -> windows::core::Result<()> {
             active_reader: None,
             pin2_requires_change: false,
             card_attention: identity::CardAttention::Ready,
+            last_pin_attention: None,
             doc_file,
             doc_format,
             doc_pin,
@@ -1670,9 +1725,7 @@ fn start_identity_read() {
     set_card_busy(true);
     std::thread::spawn(move || {
         let outcome = identity::read_identity_view(&reader);
-        if let Ok(mut inbox) = INBOX.lock() {
-            *inbox = Some(InboxItem::Identity(outcome));
-        }
+        inbox_post(InboxItem::Identity(outcome));
     });
 }
 
@@ -1718,9 +1771,7 @@ fn start_photo_read() {
             }
             Err(error) => Err(error),
         };
-        if let Ok(mut inbox) = INBOX.lock() {
-            *inbox = Some(InboxItem::IdentityPhoto(outcome));
-        }
+        inbox_post(InboxItem::IdentityPhoto(outcome));
     });
 }
 
@@ -1757,13 +1808,8 @@ fn handle_pin_status_outcome(outcome: Result<pin::PinStatusView, String>) {
         Ok(view) => {
             fill_pin_rows(&view);
             set_pin_lengths(Some(view.lengths));
-            let reader = STATE.with(|cell| {
-                cell.borrow()
-                    .as_ref()
-                    .and_then(|state| state.last_detail_for.clone())
-            });
             apply_card_health(
-                reader,
+                Some(view.reader.clone()),
                 Some(view.serial.clone()),
                 view.pin2_requires_change_before_signing,
                 view.attention,
@@ -1780,8 +1826,7 @@ fn handle_pin_status_outcome(outcome: Result<pin::PinStatusView, String>) {
 }
 
 fn poll_inbox() {
-    let item = INBOX.lock().ok().and_then(|mut inbox| inbox.take());
-    let Some(item) = item else {
+    let Some(item) = inbox_take() else {
         return;
     };
     match item {
@@ -1902,94 +1947,133 @@ fn apply_card_health(
     let handles = STATE.with(|cell| {
         let mut guard = cell.borrow_mut();
         let state = guard.as_mut()?;
+        let binding_changed = state.active_reader != reader || state.active_serial != serial;
+        if binding_changed {
+            state.last_pin_attention = None;
+        }
         state.active_reader = reader;
         state.active_serial = serial;
         state.pin2_requires_change = pin2_requires_change;
         state.card_attention = attention;
         Some((
+            binding_changed,
+            state.doc_pin,
+            state.pin_fields,
             state.doc_sign_btn,
             state.doc_open_pins_btn,
             state.doc_notice,
         ))
     });
-    let Some((sign_btn, open_pins_btn, notice_hwnd)) = handles else {
+    let Some((binding_changed, doc_pin, pin_fields, sign_btn, open_pins_btn, notice_hwnd)) =
+        handles
+    else {
         return;
     };
-    let show_pin2_guard = pin2_requires_change
-        && attention != identity::CardAttention::ResetPin2
-        && attention != identity::CardAttention::ResetPin1;
-    let _ = unsafe { ShowWindow(sign_btn, if show_pin2_guard { SW_HIDE } else { SW_SHOW }) };
+    if binding_changed {
+        set_text(doc_pin, "");
+        for field in pin_fields {
+            set_text(field, "");
+        }
+    }
+    let phone_signing = matches!(current_source(), SigningSource::Phone(_));
+    let local_blocked = !phone_signing
+        && (pin2_requires_change
+            || matches!(
+                attention,
+                identity::CardAttention::ResetPin2 | identity::CardAttention::UseOtherSoftware
+            ));
+    let show_open_pins =
+        !phone_signing && (pin2_requires_change || attention == identity::CardAttention::ResetPin2);
+    let _ = unsafe { ShowWindow(sign_btn, if local_blocked { SW_HIDE } else { SW_SHOW }) };
     let _ = unsafe {
         ShowWindow(
             open_pins_btn,
-            if show_pin2_guard { SW_SHOW } else { SW_HIDE },
+            if show_open_pins { SW_SHOW } else { SW_HIDE },
         )
     };
-    if show_pin2_guard {
-        set_tint(notice_hwnd, WARNING);
-        set_text(notice_hwnd, PIN2_CHANGE_NOTICE);
-    } else if attention == identity::CardAttention::ResetPin2
-        || attention == identity::CardAttention::UseOtherSoftware
-    {
+    if phone_signing {
+        set_text(notice_hwnd, "");
+    } else if matches!(
+        attention,
+        identity::CardAttention::UseOtherSoftware | identity::CardAttention::ResetPin2
+    ) {
         set_tint(notice_hwnd, ERROR);
         set_text(notice_hwnd, attention.notice());
+    } else if pin2_requires_change {
+        set_tint(notice_hwnd, WARNING);
+        set_text(notice_hwnd, PIN2_CHANGE_NOTICE);
     } else {
         set_text(notice_hwnd, "");
     }
 }
 
 fn apply_pin_attention(view: &pin::PinStatusView) {
+    let key = (
+        view.serial.clone(),
+        view.attention,
+        view.pin2_requires_change_before_signing,
+    );
     let controls = STATE.with(|cell| {
-        cell.borrow()
-            .as_ref()
-            .map(|state| (state.pin_mode, state.pin_labels, state.pin_fields))
+        let mut guard = cell.borrow_mut();
+        let state = guard.as_mut()?;
+        let should_suggest = state.last_pin_attention.as_ref() != Some(&key);
+        if should_suggest {
+            state.last_pin_attention = Some(key);
+        }
+        Some((
+            should_suggest,
+            state.pin_mode,
+            state.pin_labels,
+            state.pin_fields,
+        ))
     });
-    if view.pin2_requires_change_before_signing
-        && view.attention != identity::CardAttention::ResetPin2
+    let (msg, color, suggested) = match view.attention {
+        identity::CardAttention::UseOtherSoftware => (
+            view.attention.notice(),
+            ERROR,
+            view.pin2_requires_change_before_signing
+                .then_some(PIN_MODE_CHANGE_PIN2),
+        ),
+        identity::CardAttention::ResetPin1 => {
+            (view.attention.notice(), ERROR, Some(PIN_MODE_UNBLOCK_PIN1))
+        }
+        identity::CardAttention::ResetPin2 => {
+            (view.attention.notice(), ERROR, Some(PIN_MODE_UNBLOCK_PIN2))
+        }
+        identity::CardAttention::ChangePin2BeforeSigning => {
+            (PIN2_CHANGE_NOTICE, WARNING, Some(PIN_MODE_CHANGE_PIN2))
+        }
+        identity::CardAttention::Ready => ("", INK, None),
+    };
+    set_pin_status_msg(msg, color);
+    if let Some((true, mode, labels, fields)) = controls
+        && let Some(target_mode) = suggested
     {
-        let (msg, color) = if view.attention == identity::CardAttention::UseOtherSoftware {
-            (view.attention.notice(), ERROR)
-        } else {
-            (PIN2_CHANGE_NOTICE, WARNING)
-        };
-        set_pin_status_msg(msg, color);
-        if let Some((mode, labels, fields)) = controls {
-            send(mode, CB_SETCURSEL, PIN_MODE_CHANGE_PIN2, 0);
-            pin_apply_mode(&labels, &fields, PIN_MODE_CHANGE_PIN2);
-        }
-        return;
-    }
-    let notice = view.attention.notice();
-    if notice.is_empty() {
-        set_pin_status_msg("", INK);
-        return;
-    }
-    set_pin_status_msg(notice, ERROR);
-    if let Some((mode, labels, fields)) = controls {
-        let suggested = match view.attention {
-            identity::CardAttention::ResetPin1 => Some(PIN_MODE_UNBLOCK_PIN1),
-            identity::CardAttention::ResetPin2 => Some(PIN_MODE_UNBLOCK_PIN2),
-            identity::CardAttention::Ready
-            | identity::CardAttention::ChangePin2BeforeSigning
-            | identity::CardAttention::UseOtherSoftware => None,
-        };
-        if let Some(target_mode) = suggested {
-            send(mode, CB_SETCURSEL, target_mode, 0);
-            pin_apply_mode(&labels, &fields, target_mode);
-        }
+        send(mode, CB_SETCURSEL, target_mode, 0);
+        pin_apply_mode(&labels, &fields, target_mode);
     }
 }
 
 fn open_pin_codes_for_pin2() {
     select_page(PIN_TAB_INDEX);
     let controls = STATE.with(|cell| {
-        cell.borrow()
-            .as_ref()
-            .map(|state| (state.pin_mode, state.pin_labels, state.pin_fields))
+        cell.borrow().as_ref().map(|state| {
+            let target_mode = if state.card_attention == identity::CardAttention::ResetPin2 {
+                PIN_MODE_UNBLOCK_PIN2
+            } else {
+                PIN_MODE_CHANGE_PIN2
+            };
+            (
+                target_mode,
+                state.pin_mode,
+                state.pin_labels,
+                state.pin_fields,
+            )
+        })
     });
-    if let Some((mode, labels, fields)) = controls {
-        send(mode, CB_SETCURSEL, PIN_MODE_CHANGE_PIN2, 0);
-        pin_apply_mode(&labels, &fields, PIN_MODE_CHANGE_PIN2);
+    if let Some((target_mode, mode, labels, fields)) = controls {
+        send(mode, CB_SETCURSEL, target_mode, 0);
+        pin_apply_mode(&labels, &fields, target_mode);
     }
     start_pin_status();
 }
@@ -2194,9 +2278,7 @@ fn start_pin_status() {
     set_card_busy(true);
     std::thread::spawn(move || {
         let outcome = pin::read_status_view(&reader);
-        if let Ok(mut inbox) = INBOX.lock() {
-            *inbox = Some(InboxItem::PinStatus(outcome));
-        }
+        inbox_post(InboxItem::PinStatus(outcome));
     });
 }
 
@@ -2211,11 +2293,13 @@ fn start_pin_execute() {
                 state.card_busy,
                 state.last_detail_for.clone(),
                 state.pin_lengths,
+                state.active_reader.clone(),
                 state.active_serial.clone(),
             )
         })
     });
-    let Some((mode, fields, busy, selected, lengths, expected_serial)) = snapshot else {
+    let Some((mode, fields, busy, selected, lengths, active_reader, expected_serial)) = snapshot
+    else {
         return;
     };
     if busy {
@@ -2241,8 +2325,19 @@ fn start_pin_execute() {
     for field in &fields {
         set_text(*field, "");
     }
-    // Before the card's status is read, the FINEID bounds stand; the card
-    // session checks every entry against the card's own lengths again.
+    let Some(expected_serial) = expected_serial
+        .filter(|serial| !serial.is_empty() && active_reader.as_deref() == Some(reader.as_str()))
+    else {
+        for buffer in &mut buffers {
+            buffer.zeroize();
+        }
+        set_pin_result(
+            "Refresh card status before running a PIN operation.",
+            Some(false),
+        );
+        start_pin_status();
+        return;
+    };
     let lengths =
         lengths.unwrap_or_else(|| CardPinLengths::not_listed(PinReferenceScheme::Citizen));
     let job = match pin::prepare(usize::try_from(index).unwrap_or(0), buffers, &lengths) {
@@ -2255,13 +2350,11 @@ fn start_pin_execute() {
     set_pin_result("Working...", None);
     set_card_busy(true);
     std::thread::spawn(move || {
-        let (text, ok) = match pin::run_job(job, &reader, expected_serial.as_deref()) {
+        let (text, ok) = match pin::run_job(job, &reader, &expected_serial) {
             Ok(done) => (done, true),
             Err(error) => (format!("Failed:\r\n{error}"), false),
         };
-        if let Ok(mut inbox) = INBOX.lock() {
-            *inbox = Some(InboxItem::PinOp(text, ok));
-        }
+        inbox_post(InboxItem::PinOp(text, ok));
     });
 }
 
@@ -2370,6 +2463,21 @@ fn set_verify_result(text: &str) {
     }
 }
 
+fn render_sign_error(error: &DocumentSignError) -> String {
+    match error {
+        DocumentSignError::Reader(ReaderSignError::Pin2ChangeRequired) => {
+            PIN2_CHANGE_NOTICE.to_owned()
+        }
+        DocumentSignError::Reader(ReaderSignError::NeedCan) => String::from(
+            "This contactless card needs its access number (CAN). Open RefineID Settings to enable contactless access.",
+        ),
+        DocumentSignError::Reader(ReaderSignError::DisplayedCard(_)) => String::from(
+            "The card in the reader changed before signing. Refresh card status and try again.",
+        ),
+        _ => format!("Signing failed:\r\n{error}"),
+    }
+}
+
 fn build_doc_sign_request(
     input: PathBuf,
     format: Format,
@@ -2436,10 +2544,18 @@ fn start_doc_sign() {
         return;
     }
     let source = current_source();
-    if matches!(source, SigningSource::Reader) && pin2_requires_change {
-        set_text(pin_edit, "");
-        set_doc_result(PIN2_CHANGE_NOTICE);
-        return;
+    if matches!(source, SigningSource::Reader) {
+        if pin2_requires_change {
+            set_text(pin_edit, "");
+            set_doc_result(PIN2_CHANGE_NOTICE);
+            return;
+        }
+        if active_serial.as_deref().is_none_or(str::is_empty) {
+            set_text(pin_edit, "");
+            set_doc_result("Reading card status; wait a moment and try again.");
+            start_identity_read();
+            return;
+        }
     }
     let path = get_text(file_edit);
     if path.trim().is_empty() {
@@ -2486,14 +2602,9 @@ fn start_doc_sign() {
     std::thread::spawn(move || {
         let text = match sign(source, request, pin) {
             Ok(report) => render_sign_report(&report),
-            Err(DocumentSignError::Reader(ReaderSignError::Pin2ChangeRequired)) => {
-                PIN2_CHANGE_NOTICE.to_owned()
-            }
-            Err(error) => format!("Signing failed:\r\n{error}"),
+            Err(error) => render_sign_error(&error),
         };
-        if let Ok(mut inbox) = INBOX.lock() {
-            *inbox = Some(InboxItem::DocSign(text));
-        }
+        inbox_post(InboxItem::DocSign(text));
     });
 }
 
@@ -2529,9 +2640,7 @@ fn start_doc_verify() {
             Ok(report) => render(&name, &report).replace('\n', "\r\n"),
             Err(error) => format!("Verify failed:\r\n{error}"),
         };
-        if let Ok(mut inbox) = INBOX.lock() {
-            *inbox = Some(InboxItem::DocVerify(text));
-        }
+        inbox_post(InboxItem::DocVerify(text));
     });
 }
 
@@ -2578,9 +2687,7 @@ fn start_pairing() {
             Ok(text) => (text, true),
             Err(text) => (text, false),
         };
-        if let Ok(mut inbox) = INBOX.lock() {
-            *inbox = Some(InboxItem::PairDone(text, ok));
-        }
+        inbox_post(InboxItem::PairDone(text, ok));
     });
 }
 
@@ -2721,9 +2828,7 @@ fn paired_summary(
 
 /// Post a pairing status line; the inbox poll applies it.
 fn post_pair_status(status: &str) {
-    if let Ok(mut inbox) = INBOX.lock() {
-        *inbox = Some(InboxItem::PairStatus(status.to_owned()));
-    }
+    inbox_post(InboxItem::PairStatus(status.to_owned()));
 }
 
 /// Write the Remote status line. Main thread only.

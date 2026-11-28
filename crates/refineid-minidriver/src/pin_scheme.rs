@@ -20,9 +20,58 @@
 //! `DF.ESIGN` for Signature PIN 2) and Estonian eID cards are probed under
 //! their shared eID CIA applet PIN 1, PIN 2, and PUK references.
 
-use refineid_apdu::CardTransport;
+use refineid_apdu::{Aid, CardTransport, StatusWord};
 use refineid_auth::{CardPinLengths, PinManageOps, PinOps, PinReferenceScheme, PinSlot, PinStatus};
-use refineid_pkcs15::Pkcs15Ops;
+use refineid_pkcs15::{PKCS15_AID, Pkcs15Error, Pkcs15Ops};
+
+/// Select the application holding Signature PIN 2 for `scheme`:
+/// `DF.ESIGN` on organizational cards, or the discovered Estonian
+/// qualified-signature application AID when an Estonian eID card publishes a
+/// distinct qualified application via `EF.DIR`.
+fn select_pin2_application<T: CardTransport>(
+    tx: &mut T,
+    scheme: PinReferenceScheme,
+) -> Result<(), PinPrepareFailure> {
+    match scheme {
+        PinReferenceScheme::Organizational => tx
+            .select_esign_directory()
+            .map_err(|_error| PinPrepareFailure::Session),
+        PinReferenceScheme::Estonian => select_estonian_pin2_application(tx),
+        PinReferenceScheme::Citizen => Ok(()),
+    }
+}
+
+/// Select the Estonian qualified-signature application when a split-application
+/// card publishes a distinct AID via `EF.DIR`; otherwise stay in `PKCS15_AID`.
+fn select_estonian_pin2_application<T: CardTransport>(tx: &mut T) -> Result<(), PinPrepareFailure> {
+    let standard_aid = Aid::from_slice(PKCS15_AID).map_err(|_error| PinPrepareFailure::Session)?;
+    match tx.discover_qualified_signature_profile(&standard_aid) {
+        Ok(profile) => {
+            let aid = profile.application_aid();
+            if aid.as_bytes() == PKCS15_AID {
+                tx.select_pkcs15_application()
+                    .map_err(|_error| PinPrepareFailure::Session)
+            } else {
+                tx.select_application(aid)
+                    .map_err(|_error| PinPrepareFailure::Session)
+            }
+        }
+        Err(Pkcs15Error::Status(StatusWord::FileNotFound | StatusWord::ReferenceDataNotFound)) => {
+            match tx.discover_estonian_qualified_signature_profile() {
+                Ok(profile) => tx
+                    .select_application(profile.application_aid())
+                    .map_err(|_error| PinPrepareFailure::Session),
+                Err(Pkcs15Error::Status(
+                    StatusWord::FileNotFound | StatusWord::ReferenceDataNotFound,
+                )) => tx
+                    .select_pkcs15_application()
+                    .map_err(|_error| PinPrepareFailure::Session),
+                Err(_) => Err(PinPrepareFailure::Session),
+            }
+        }
+        Err(_) => Err(PinPrepareFailure::Session),
+    }
+}
 
 /// Which step of scheme-aware PIN/PUK preparation failed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -50,10 +99,7 @@ pub fn prepare_pin_verify<T: CardTransport>(
     if slot == PinSlot::Pin1 {
         return Ok((scheme, pin1_status));
     }
-    if scheme == PinReferenceScheme::Organizational {
-        tx.select_esign_directory()
-            .map_err(|_error| PinPrepareFailure::Session)?;
-    }
+    select_pin2_application(tx, scheme)?;
     let status = tx
         .pin_status_with_scheme(scheme, PinSlot::Pin2)
         .map_err(|_error| PinPrepareFailure::Session)?;
@@ -65,8 +111,9 @@ pub fn prepare_pin_verify<T: CardTransport>(
 /// counter-safe retry status under that resolved numbering.
 ///
 /// For Signature PIN 2 on an organizational card, selects `DF.ESIGN` before
-/// probing so both the counter probe and the subsequent `CHANGE REFERENCE DATA`
-/// command run with the local PIN SIG object in scope.
+/// probing; for an Estonian split-application card, selects its discovered
+/// qualified-signature application AID so both the counter probe and the
+/// subsequent `CHANGE REFERENCE DATA` command run in the right scope.
 pub fn prepare_pin_change<T: CardTransport>(
     tx: &mut T,
     slot: PinSlot,
@@ -76,9 +123,8 @@ pub fn prepare_pin_change<T: CardTransport>(
     let lengths = tx
         .read_card_pin_lengths()
         .map_err(|_error| PinPrepareFailure::PinLengths)?;
-    if slot == PinSlot::Pin2 && lengths.numbering() == PinReferenceScheme::Organizational {
-        tx.select_esign_directory()
-            .map_err(|_error| PinPrepareFailure::Session)?;
+    if slot == PinSlot::Pin2 {
+        select_pin2_application(tx, lengths.numbering())?;
     }
     let status = tx
         .pin_status_with_scheme(lengths.numbering(), slot)

@@ -242,27 +242,35 @@ internal sealed class LocalCardSnapshot
     public bool PukOnLastTry =>
         this.Puk is { State: "ready", AttemptsRemaining: RetryFloorRefused };
 
+    /// <summary>Whether the PUK is blocked (locked / 0 tries) or on its last attempt.</summary>
+    [JsonIgnore]
+    public bool PukUnavailable => IsPinBelowFloor(this.Puk);
+
     /// <summary>Whether any credential requires recovery attention.</summary>
     [JsonIgnore]
     public bool NeedsRecovery =>
-        !this.LooksUnactivated && (this.PukOnLastTry || this.Pin1BelowFloor || this.Pin2BelowFloor);
+        !this.LooksUnactivated
+        && (this.PukUnavailable || this.Pin1BelowFloor || this.Pin2BelowFloor);
 
     /// <summary>Whether the PUK can currently be used to reset a PIN.</summary>
     [JsonIgnore]
-    public bool PukCanReset => !this.PukOnLastTry;
+    public bool PukCanReset => this.Puk is not null && !this.PukUnavailable;
 
     /// <summary>Whether PIN 1 can currently be changed with the current PIN 1.</summary>
     [JsonIgnore]
-    public bool CanChangePin1 => !this.LooksUnactivated && !this.Pin1BelowFloor;
+    public bool CanChangePin1 =>
+        !this.LooksUnactivated && this.Pin1 is not null && !this.Pin1BelowFloor;
 
     /// <summary>Whether PIN 2 can currently be changed with the current PIN 2.</summary>
     [JsonIgnore]
-    public bool CanChangePin2 => !this.LooksUnactivated && !this.Pin2BelowFloor;
+    public bool CanChangePin2 =>
+        !this.LooksUnactivated && this.Pin2 is not null && !this.Pin2BelowFloor;
 
     /// <summary>Whether this card can currently sign documents.</summary>
     [JsonIgnore]
     public bool CanSign =>
         !this.LooksUnactivated
+        && this.Pin2 is not null
         && !this.Pin2BelowFloor
         && !this.Pin2RequiresChangeBeforeSigning
         && !string.IsNullOrEmpty(this.Serial);

@@ -343,7 +343,28 @@
     <value>Ogiltig</value>
   </data>
   <data name="SignatureDidNotVerify" xml:space="preserve">
-    <value>{0}: underskriften kunde inte granskas</value>
+    <value>{0}: underskriften kunde inte verifieras</value>
+  </data>
+  <data name="DocumentSignedDevelopment" xml:space="preserve">
+    <value>{0} undertecknad (utvecklingsversion)</value>
+  </data>
+  <data name="UnexpectedOperationError" xml:space="preserve">
+    <value>Åtgärden kunde inte slutföras.</value>
+  </data>
+  <data name="NoFilesDropped" xml:space="preserve">
+    <value>Släpp filer i stället för mappar.</value>
+  </data>
+  <data name="PinPromptSummarySingle" xml:space="preserve">
+    <value>{0} — {1} ({2})</value>
+  </data>
+  <data name="PinPromptSummaryBatch" xml:space="preserve">
+    <value>{0} — {1} filer ({2})</value>
+  </data>
+  <data name="ReaderSelectorBox.AutomationProperties.Name" xml:space="preserve">
+    <value>Kortläsare</value>
+  </data>
+  <data name="DocumentDropBox.AutomationProperties.Name" xml:space="preserve">
+    <value>Dokument</value>
   </data>
   <data name="CardServiceNotInstalled" xml:space="preserve">
     <value>Korttjänsten är inte installerad.</value>

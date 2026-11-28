@@ -129,7 +129,7 @@
                                 x:Name="CardPagePin2Notice"
                                 x:Uid="CardPagePin2Notice"
                                 AutomationProperties.AutomationId="CardPagePin2Notice"
-                                Foreground="#D97706"
+                                Foreground="{ThemeResource SystemFillColorCautionBrush}"
                                 Text="Change PIN 2 so you can sign documents."
                                 TextWrapping="WrapWholeWords"
                                 Visibility="Collapsed"

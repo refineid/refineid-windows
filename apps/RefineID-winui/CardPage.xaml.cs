@@ -41,6 +41,10 @@ internal sealed partial class CardPage : Page
 {
     private static readonly TimeSpan ReaderPollInterval = TimeSpan.FromSeconds(2);
     private const int CommandDigitCapacity = 12;
+    private const int DefaultPin1MinDigits = 4;
+    private const int DefaultEstonianPin2MinDigits = 5;
+    private const int DefaultFineidPin2MinDigits = 6;
+    private const int DefaultPukMinDigits = 8;
     private const string ValidGlyph = "\uE73E";
     private const string InvalidGlyph = "\uE711";
     private const string DifferGlyph = "\uE7BA";
@@ -48,6 +52,7 @@ internal sealed partial class CardPage : Page
     private readonly DispatcherTimer readerPollTimer;
     private LocalCardSnapshot? snapshot;
     private bool busy;
+    private bool isLoaded;
     private bool refreshingReaders;
     private bool polling;
     private string? requestedReader;
@@ -67,6 +72,7 @@ internal sealed partial class CardPage : Page
 
     private async void OnLoaded(object sender, RoutedEventArgs args)
     {
+        this.isLoaded = true;
         if (this.handedOver is LocalCardSnapshot inspected)
         {
             this.handedOver = null;
@@ -74,11 +80,15 @@ internal sealed partial class CardPage : Page
         }
 
         await this.RefreshReadersAsync().ConfigureAwait(true);
-        this.readerPollTimer.Start();
+        if (this.isLoaded && ReferenceEquals(this.Frame.Content, this))
+        {
+            this.readerPollTimer.Start();
+        }
     }
 
     private void OnUnloaded(object sender, RoutedEventArgs args)
     {
+        this.isLoaded = false;
         this.readerPollTimer.Stop();
         this.ClearAllSecretFields();
     }
@@ -112,6 +122,11 @@ internal sealed partial class CardPage : Page
         this.ClearAllSecretFields();
     }
 
+    [SuppressMessage(
+        "Design",
+        "CA1031:Do not catch general exception types",
+        Justification = "An exception leaving an async void timer handler terminates the process; reader polling tolerates transient failures."
+    )]
     private async void PollReaders()
     {
         if (this.busy || this.polling)
@@ -126,10 +141,18 @@ internal sealed partial class CardPage : Page
                 .ConfigureAwait(true);
             IReadOnlyList<string> shown =
                 this.ReaderComboBox.ItemsSource as IReadOnlyList<string> ?? [];
-            if (!this.busy && !readers.SequenceEqual(shown, StringComparer.Ordinal))
+            if (
+                this.isLoaded
+                && !this.busy
+                && !readers.SequenceEqual(shown, StringComparer.Ordinal)
+            )
             {
                 await this.RefreshReadersAsync().ConfigureAwait(true);
             }
+        }
+        catch (Exception)
+        {
+            // Next tick retries; explicit actions surface errors in the status bar.
         }
         finally
         {
@@ -179,6 +202,12 @@ internal sealed partial class CardPage : Page
 
     private void TaskTab_Click(object sender, RoutedEventArgs args)
     {
+        if (this.busy)
+        {
+            this.SyncTaskTabChecks();
+            return;
+        }
+
         PinCodeTask chosen = sender switch
         {
             _ when ReferenceEquals(sender, this.ChangePin1Tab) => PinCodeTask.ChangePin1,
@@ -201,14 +230,9 @@ internal sealed partial class CardPage : Page
 
     private void PinEntry_Changed(object sender, RoutedEventArgs args)
     {
-        if (sender is PasswordBox box)
+        if (sender is PasswordBox box && StripNonDigitsIfNeeded(box))
         {
-            string digits = new(box.Password.Where(char.IsAsciiDigit).ToArray());
-            if (!string.Equals(digits, box.Password, StringComparison.Ordinal))
-            {
-                box.Password = digits;
-                return;
-            }
+            return;
         }
 
         this.UpdatePinActionEnabled();
@@ -216,6 +240,12 @@ internal sealed partial class CardPage : Page
 
     private async void PinActionButton_Click(object sender, RoutedEventArgs args)
     {
+        string first = this.FirstSecretBox.Password;
+        string next = this.NewSecretBox.Password;
+        string confirmation = this.ConfirmSecretBox.Password;
+        Clear(this.FirstSecretBox, this.NewSecretBox, this.ConfirmSecretBox);
+        this.UpdatePinActionEnabled();
+
         if (
             this.activeTask is not PinCodeTask task
             || !this.TryGetBoundCard(out string reader, out string serial)
@@ -223,12 +253,6 @@ internal sealed partial class CardPage : Page
         {
             return;
         }
-
-        string first = this.FirstSecretBox.Password;
-        string next = this.NewSecretBox.Password;
-        string confirmation = this.ConfirmSecretBox.Password;
-        Clear(this.FirstSecretBox, this.NewSecretBox, this.ConfirmSecretBox);
-        this.UpdatePinActionEnabled();
 
         PinSlot slot = task is PinCodeTask.ChangePin2 or PinCodeTask.ResetPin2
             ? PinSlot.Pin2
@@ -245,17 +269,27 @@ internal sealed partial class CardPage : Page
 
     private void ActivationEntry_Changed(object sender, RoutedEventArgs args)
     {
-        if (sender is PasswordBox box)
+        if (sender is PasswordBox box && StripNonDigitsIfNeeded(box))
         {
-            string digits = new(box.Password.Where(char.IsAsciiDigit).ToArray());
-            if (!string.Equals(digits, box.Password, StringComparison.Ordinal))
-            {
-                box.Password = digits;
-                return;
-            }
+            return;
         }
 
         this.UpdateActivationForm();
+    }
+
+    private static bool StripNonDigitsIfNeeded(PasswordBox box)
+    {
+        string current = box.Password;
+        for (int i = 0; i < current.Length; i++)
+        {
+            if (!char.IsAsciiDigit(current[i]))
+            {
+                box.Password = new string(current.Where(char.IsAsciiDigit).ToArray());
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private void UpdateActivationForm()
@@ -378,11 +412,6 @@ internal sealed partial class CardPage : Page
 
     private async void ActivateButton_Click(object sender, RoutedEventArgs args)
     {
-        if (!this.TryGetBoundCard(out string reader, out string serial))
-        {
-            return;
-        }
-
         bool askPin1 = this.snapshot?.Pin1AwaitsActivation ?? true;
         bool askPin2 = this.snapshot?.Pin2AwaitsActivation ?? true;
         string activationCode = this.ActivationCodeBox.Password;
@@ -401,6 +430,11 @@ internal sealed partial class CardPage : Page
             this.ActivationPin2Box,
             this.ActivationPin2ConfirmationBox
         );
+
+        if (!this.TryGetBoundCard(out string reader, out string serial))
+        {
+            return;
+        }
 
         await this.RunMutationAsync(() =>
                 LocalCardService.Activate(
@@ -503,6 +537,10 @@ internal sealed partial class CardPage : Page
 
     private void ShowContactlessPrimingOnly()
     {
+        this.snapshot = null;
+        this.activeTask = null;
+        this.activationShown = false;
+        this.ClearAllSecretFields();
         this.NfcExpander.Visibility = Visibility.Visible;
         this.NfcExpander.IsExpanded = true;
         this.PinCodesPanel.Visibility = Visibility.Collapsed;
@@ -556,7 +594,7 @@ internal sealed partial class CardPage : Page
         if (inspected.NeedsRecovery)
         {
             (string line1, string line2) =
-                inspected.PukOnLastTry
+                inspected.PukUnavailable
                     ? (Strings.Get("RecoveryPukLine1"), Strings.Get("RecoveryPukLine2"))
                 : inspected.Pin1BelowFloor
                     ? (Strings.Get("RecoveryPin1Line1"), Strings.Get("RecoveryPin1Line2"))
@@ -572,7 +610,7 @@ internal sealed partial class CardPage : Page
 
         // EstEID 2025 initial PIN 2 notice
         this.CardPagePin2Notice.Visibility =
-            inspected.Pin2RequiresChangeBeforeSigning && !inspected.NeedsRecovery
+            inspected.Pin2RequiresChangeBeforeSigning && inspected.CanChangePin2
                 ? Visibility.Visible
                 : Visibility.Collapsed;
 
@@ -599,9 +637,11 @@ internal sealed partial class CardPage : Page
         {
             PinCodeTask? requested = this.requestedTask;
             this.requestedTask = null;
+            bool focusFirstField = false;
             if (requested is PinCodeTask chosen && allowed.Contains(chosen))
             {
                 this.activeTask = chosen;
+                focusFirstField = true;
             }
             else if (this.activeTask is not PinCodeTask current || !allowed.Contains(current))
             {
@@ -612,6 +652,10 @@ internal sealed partial class CardPage : Page
             this.TaskTabsContainer.Visibility = Visibility.Visible;
             this.PinFormPanel.Visibility = Visibility.Visible;
             this.ApplyActiveTaskPresentation();
+            if (focusFirstField)
+            {
+                _ = this.FirstSecretBox.Focus(FocusState.Programmatic);
+            }
         }
 
         this.UpdateAttemptsFooter(inspected);
@@ -619,34 +663,31 @@ internal sealed partial class CardPage : Page
 
     private static List<PinCodeTask> AllowedTasksFor(LocalCardSnapshot inspected)
     {
-        if (inspected.PukOnLastTry)
+        List<PinCodeTask> allowed = [];
+        if (inspected.CanChangePin1)
         {
-            List<PinCodeTask> changes = [];
-            if (inspected.CanChangePin1)
-            {
-                changes.Add(PinCodeTask.ChangePin1);
-            }
-
-            if (inspected.CanChangePin2)
-            {
-                changes.Add(PinCodeTask.ChangePin2);
-            }
-
-            return changes;
+            allowed.Add(PinCodeTask.ChangePin1);
         }
 
-        if (inspected.Pin1BelowFloor || inspected.Pin2BelowFloor)
+        if (inspected.CanChangePin2)
         {
-            return [PinCodeTask.ResetPin1, PinCodeTask.ResetPin2];
+            allowed.Add(PinCodeTask.ChangePin2);
         }
 
-        return
-        [
-            PinCodeTask.ChangePin1,
-            PinCodeTask.ChangePin2,
-            PinCodeTask.ResetPin1,
-            PinCodeTask.ResetPin2,
-        ];
+        if (inspected.PukCanReset)
+        {
+            if (inspected.Pin1 is not null)
+            {
+                allowed.Add(PinCodeTask.ResetPin1);
+            }
+
+            if (inspected.Pin2 is not null)
+            {
+                allowed.Add(PinCodeTask.ResetPin2);
+            }
+        }
+
+        return allowed;
     }
 
     private static PinCodeTask DefaultTaskFor(
@@ -654,14 +695,14 @@ internal sealed partial class CardPage : Page
         List<PinCodeTask> allowed
     )
     {
-        if (inspected.Pin2BelowFloor && allowed.Contains(PinCodeTask.ResetPin2))
-        {
-            return PinCodeTask.ResetPin2;
-        }
-
         if (inspected.Pin1BelowFloor && allowed.Contains(PinCodeTask.ResetPin1))
         {
             return PinCodeTask.ResetPin1;
+        }
+
+        if (inspected.Pin2BelowFloor && allowed.Contains(PinCodeTask.ResetPin2))
+        {
+            return PinCodeTask.ResetPin2;
         }
 
         if (inspected.Pin2RequiresChangeBeforeSigning && allowed.Contains(PinCodeTask.ChangePin2))
@@ -751,12 +792,45 @@ internal sealed partial class CardPage : Page
         string next = this.NewSecretBox.Password;
         string confirm = this.ConfirmSecretBox.Password;
         bool usesPuk = task is PinCodeTask.ResetPin1 or PinCodeTask.ResetPin2;
-        bool firstOk = IsPinLength(first, FirstSecretLengths(inspected, task));
-        bool nextOk = IsPinLength(next, NewSecretLengths(inspected, task));
+        LengthRange firstRange =
+            FirstSecretLengths(inspected, task) ?? FallbackFirstRange(inspected, task);
+        LengthRange newRange =
+            NewSecretLengths(inspected, task) ?? FallbackNewRange(inspected, task);
+        bool firstOk = firstRange.Accepts(first.Length);
+        bool nextOk = newRange.Accepts(next.Length);
         bool matches = string.Equals(next, confirm, StringComparison.Ordinal);
         bool differs = usesPuk || !string.Equals(first, next, StringComparison.Ordinal);
         this.PinActionButton.IsEnabled = !this.busy && firstOk && nextOk && matches && differs;
     }
+
+    private static LengthRange FallbackFirstRange(LocalCardSnapshot inspected, PinCodeTask task) =>
+        task switch
+        {
+            PinCodeTask.ChangePin1 => new LengthRange
+            {
+                Min = DefaultPin1MinDigits,
+                Max = CommandDigitCapacity,
+            },
+            PinCodeTask.ChangePin2 => new LengthRange
+            {
+                Min = inspected.EstonianCard
+                    ? DefaultEstonianPin2MinDigits
+                    : DefaultFineidPin2MinDigits,
+                Max = CommandDigitCapacity,
+            },
+            _ => new LengthRange { Min = DefaultPukMinDigits, Max = CommandDigitCapacity },
+        };
+
+    private static LengthRange FallbackNewRange(LocalCardSnapshot inspected, PinCodeTask task) =>
+        task is PinCodeTask.ChangePin2 or PinCodeTask.ResetPin2
+            ? new LengthRange
+            {
+                Min = inspected.EstonianCard
+                    ? DefaultEstonianPin2MinDigits
+                    : DefaultFineidPin2MinDigits,
+                Max = CommandDigitCapacity,
+            }
+            : new LengthRange { Min = DefaultPin1MinDigits, Max = CommandDigitCapacity };
 
     private void UpdateAttemptsFooter(LocalCardSnapshot inspected)
     {
@@ -769,22 +843,24 @@ internal sealed partial class CardPage : Page
             Strings.Get("Pin1Label"),
             inspected.Pin1,
             limit,
-            inspected.Pin1BelowFloor
+            inspected.Pin1BelowFloor,
+            showDenominator: true
         );
         AddAttemptEntry(
             entries,
             Strings.Get("Pin2Label"),
             inspected.Pin2,
             limit,
-            inspected.Pin2BelowFloor
+            inspected.Pin2BelowFloor,
+            showDenominator: true
         );
         AddAttemptEntry(
             entries,
             Strings.Get("PukField"),
             inspected.Puk,
             limit,
-            inspected.PukOnLastTry
-                || string.Equals(inspected.Puk?.State, "locked", StringComparison.Ordinal)
+            inspected.PukUnavailable,
+            showDenominator: false
         );
 
         if (entries.Count == 0)
@@ -824,7 +900,8 @@ internal sealed partial class CardPage : Page
         string name,
         CredentialStatus? status,
         byte limit,
-        bool critical
+        bool critical,
+        bool showDenominator
     )
     {
         if (status is null)
@@ -846,9 +923,9 @@ internal sealed partial class CardPage : Page
             }
 
             value =
-                retries == 0
-                    ? Strings.Get("AttemptsBlocked")
-                    : string.Create(CultureInfo.CurrentCulture, $"{retries}/{limit}");
+                retries == 0 ? Strings.Get("AttemptsBlocked")
+                : showDenominator ? string.Create(CultureInfo.CurrentCulture, $"{retries}/{limit}")
+                : string.Create(CultureInfo.CurrentCulture, $"{retries}");
         }
         else if (string.Equals(status.State, "locked", StringComparison.Ordinal))
         {
@@ -904,6 +981,10 @@ internal sealed partial class CardPage : Page
         catch (JsonException)
         {
             this.ShowError(Strings.Get("CardServiceResponseUnreadable"));
+        }
+        catch (Exception error) when (error is DllNotFoundException or EntryPointNotFoundException)
+        {
+            this.ShowError(Strings.Get("CardServiceNotInstalled"));
         }
         finally
         {

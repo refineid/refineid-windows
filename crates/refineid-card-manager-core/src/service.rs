@@ -187,6 +187,11 @@ impl ContactlessSnapshot {
 
 /// Shared `EstEID` 2025 initial-PIN-2 check across contact and contactless
 /// snapshots.
+///
+/// When `DF 2F == 00` (`pin2_changed == Some(false)`) was positively observed
+/// on an Estonian eID card, only a proven blocked PIN 2 (`Locked` or `0`
+/// retries, where recovery takes precedence) suppresses the change-PIN-2
+/// requirement; an unreadable PIN 2 status (`None`) fails closed to `true`.
 const fn pin2_requires_change(
     numbering: PinReferenceScheme,
     pin2: Option<PinStatus>,
@@ -199,9 +204,9 @@ const fn pin2_requires_change(
         return false;
     }
     match pin2 {
-        Some(PinStatus::Locked) | None => false,
+        Some(PinStatus::Locked) => false,
         Some(PinStatus::Remaining(retries)) => retries.get() > 0,
-        Some(PinStatus::Verified | PinStatus::NoInfo | PinStatus::Other(_)) => true,
+        Some(PinStatus::Verified | PinStatus::NoInfo | PinStatus::Other(_)) | None => true,
     }
 }
 
@@ -267,19 +272,38 @@ fn inspected(reader_filter: Option<&ReaderFilter>) -> Result<CardSnapshot, CardP
     crate::card_pin::re_verify_session(&mut transport, &context.bound_serial)?;
     let numbering = context.numbering;
     let scheme = context.scheme;
-    let lengths = lengths_or_fineid_bounds(
+    let lengths = lengths_or_scheme_bounds(
         transport.read_card_pin_lengths_with_scheme(numbering),
         numbering,
     );
     let pin1 = transport
         .pin_status_with_scheme(numbering, PinSlot::Pin1)
         .ok();
-    let pin2 = transport
-        .pin_status_with_scheme(numbering, PinSlot::Pin2)
-        .ok();
     let puk = transport.probe_puk_status_with_scheme(numbering).ok();
     let pin1_record = probe_pin_change_record(&mut transport, numbering, PinSlot::Pin1);
-    let pin2_record = probe_pin_change_record(&mut transport, numbering, PinSlot::Pin2);
+    let (pin2, pin2_record) = if numbering == PinReferenceScheme::Estonian
+        && matches!(
+            context.qualified_application,
+            crate::card_pin::QualifiedApplication::Absent
+        ) {
+        (None, PinChangeRecord::Unreadable)
+    } else {
+        crate::card_pin::select_qualified_application_for_pin2(
+            &mut transport,
+            numbering,
+            &context.qualified_application,
+        )?;
+        let pin2_status = transport
+            .pin_status_with_scheme(numbering, PinSlot::Pin2)
+            .ok();
+        let pin2_rec = probe_pin_change_record(&mut transport, numbering, PinSlot::Pin2);
+        crate::card_pin::restore_pkcs15_after_qualified_application(
+            &mut transport,
+            numbering,
+            &context.qualified_application,
+        )?;
+        (pin2_status, pin2_rec)
+    };
     let pin1_changed = pin_change_record_flag(pin1_record);
     let pin2_changed = pin_change_record_flag(pin2_record);
     let activation_code_length = context.expected_activation_pin_length();
@@ -320,10 +344,10 @@ const fn pin_change_record_flag(record: PinChangeRecord) -> Option<bool> {
     }
 }
 
-/// The lengths `read` gave, or the FINEID bounds of `numbering` when the
-/// read failed: the Card page still shows what did read, and PIN entry
-/// takes the bounds, as for a card that lists none.
-fn lengths_or_fineid_bounds<E: core::fmt::Debug + core::fmt::Display>(
+/// The lengths `read` gave, or the profile fallback bounds of `numbering` when
+/// the read failed: the Card page still shows what did read, and PIN entry
+/// takes the scheme's bounds, as for a card that lists none.
+fn lengths_or_scheme_bounds<E: core::fmt::Debug + core::fmt::Display>(
     read: Result<CardPinLengths, E>,
     numbering: PinReferenceScheme,
 ) -> CardPinLengths {
@@ -606,15 +630,21 @@ mod tests {
     use refineid_auth::{CardPinLengths, PinReferenceScheme, PinStatus};
     use refineid_pkcs15::TokenSerial;
 
-    use super::{ensure_serial, lengths_or_fineid_bounds, pin2_requires_change};
+    use super::{ensure_serial, lengths_or_scheme_bounds, pin2_requires_change};
 
     /// Pristine `EstEID` 2025 retry counter (`3`).
     const ESTONIAN_RETRIES: u8 = 3;
     /// Zero retries remaining (`63C0`).
     const ZERO_RETRIES: u8 = 0;
+    /// Minimum `EstEID` 2025 Signature PIN 2 length (`5` digits).
+    const ESTONIAN_PIN2_MIN: usize = 5;
+    /// Maximum PIN / PUK digit length (`12` digits).
+    const PIN_MAX: usize = 12;
+    /// Minimum PUK digit length (`8` digits).
+    const PUK_MIN: usize = 8;
 
     #[test]
-    fn lengths_that_do_not_read_take_the_fineid_bounds() {
+    fn lengths_that_do_not_read_take_the_scheme_bounds() {
         for numbering in [
             PinReferenceScheme::Citizen,
             PinReferenceScheme::Organizational,
@@ -622,15 +652,23 @@ mod tests {
         ] {
             let failed: Result<CardPinLengths, &str> = Err("synthetic transport failure");
             assert_eq!(
-                lengths_or_fineid_bounds(failed, numbering),
+                lengths_or_scheme_bounds(failed, numbering),
                 CardPinLengths::not_listed(numbering)
             );
             let read: Result<CardPinLengths, &str> = Ok(CardPinLengths::not_listed(numbering));
             assert_eq!(
-                lengths_or_fineid_bounds(read, numbering),
+                lengths_or_scheme_bounds(read, numbering),
                 CardPinLengths::not_listed(numbering)
             );
         }
+        let estonian =
+            lengths_or_scheme_bounds::<&str>(Err("unreadable"), PinReferenceScheme::Estonian);
+        let pin2_range = estonian.pin2().accepted().expect("EstEID PIN 2 fallback");
+        assert_eq!(pin2_range.min(), ESTONIAN_PIN2_MIN);
+        assert_eq!(pin2_range.max(), PIN_MAX);
+        let puk_range = estonian.puk().accepted().expect("EstEID PUK fallback");
+        assert_eq!(puk_range.min(), PUK_MIN);
+        assert_eq!(puk_range.max(), PIN_MAX);
     }
 
     #[test]
@@ -655,7 +693,7 @@ mod tests {
             Some(ready),
             None
         ));
-        assert!(!pin2_requires_change(
+        assert!(pin2_requires_change(
             PinReferenceScheme::Estonian,
             None,
             Some(false)

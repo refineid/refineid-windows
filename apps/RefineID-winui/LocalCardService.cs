@@ -103,18 +103,6 @@ internal static partial class LocalCardService
     [LibraryImport(Library, EntryPoint = "refineid_settings_verify_container")]
     private static partial nint VerifyContainerNative([In] byte[] path, nuint pathLength);
 
-    [LibraryImport(Library, EntryPoint = "refineid_settings_sign_document")]
-    private static partial nint SignDocumentNative(
-        [In] byte[] path,
-        nuint pathLength,
-        byte format,
-        ushort language,
-        [In] byte[] pin,
-        nuint pinLength,
-        [In] byte[] reason,
-        nuint reasonLength
-    );
-
     [LibraryImport(Library, EntryPoint = "refineid_settings_sign_documents")]
     private static partial nint SignDocumentsNative(
         [In] byte[] pathsJson,
@@ -149,42 +137,6 @@ internal static partial class LocalCardService
         );
     }
 
-    /// <summary>Signs a document with the card's qualified signature key: the card in the attached reader under the PIN 2 given, or the card on the paired phone when no reader holds one, the phone asking for PIN 2 itself; a PDF carries the verification stamp in the user's interface language.</summary>
-    /// <exception cref="NativeRappException">The card or the service refused.</exception>
-    /// <exception cref="JsonException">The service reply was malformed.</exception>
-    internal static DocumentSignReport SignDocument(
-        string path,
-        DocumentFormat format,
-        string? pin,
-        string reason
-    )
-    {
-        byte[] pathBytes = Encoding.UTF8.GetBytes(path);
-        byte[] pinBytes = pin is null ? [] : Encoding.UTF8.GetBytes(pin);
-        byte[] reasonBytes = Encoding.UTF8.GetBytes(reason);
-        try
-        {
-            return Invoke(
-                () =>
-                    SignDocumentNative(
-                        pathBytes,
-                        (nuint)pathBytes.Length,
-                        (byte)format,
-                        GetUserDefaultUILanguage(),
-                        pinBytes,
-                        (nuint)pinBytes.Length,
-                        reasonBytes,
-                        (nuint)reasonBytes.Length
-                    ),
-                LocalCardJsonContext.Default.NativeEnvelopeDocumentSignReport
-            );
-        }
-        finally
-        {
-            Zero(pinBytes);
-        }
-    }
-
     /// <summary>
     /// Signs one document (PDF or ASiC-E) or packages multiple documents into one
     /// ASiC-E container, optionally binding the transaction to a specific reader
@@ -201,18 +153,23 @@ internal static partial class LocalCardService
         string? expectedSerial
     )
     {
-        byte[] pathsBytes = JsonSerializer.SerializeToUtf8Bytes(
-            paths,
-            LocalCardJsonContext.Default.StringArray
-        );
-        byte[] pinBytes = pin is null ? [] : Encoding.UTF8.GetBytes(pin);
-        byte[] reasonBytes = Encoding.UTF8.GetBytes(reason);
-        byte[] readerBytes = string.IsNullOrEmpty(reader) ? [] : Encoding.UTF8.GetBytes(reader);
-        byte[] serialBytes = string.IsNullOrEmpty(expectedSerial)
-            ? []
-            : Encoding.UTF8.GetBytes(expectedSerial);
+        byte[] pathsBytes = [];
+        byte[] pinBytes = [];
+        byte[] reasonBytes = [];
+        byte[] readerBytes = [];
+        byte[] serialBytes = [];
         try
         {
+            pathsBytes = JsonSerializer.SerializeToUtf8Bytes(
+                paths,
+                LocalCardJsonContext.Default.StringArray
+            );
+            pinBytes = pin is null ? [] : Encoding.UTF8.GetBytes(pin);
+            reasonBytes = Encoding.UTF8.GetBytes(reason);
+            readerBytes = string.IsNullOrEmpty(reader) ? [] : Encoding.UTF8.GetBytes(reader);
+            serialBytes = string.IsNullOrEmpty(expectedSerial)
+                ? []
+                : Encoding.UTF8.GetBytes(expectedSerial);
             return Invoke(
                 () =>
                     SignDocumentsNative(
@@ -234,7 +191,7 @@ internal static partial class LocalCardService
         }
         finally
         {
-            Zero(pinBytes, readerBytes, serialBytes);
+            Zero(pinBytes, pathsBytes, reasonBytes, readerBytes, serialBytes);
         }
     }
 

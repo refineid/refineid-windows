@@ -65,6 +65,9 @@ pub enum DocumentSignError {
     Reader(ReaderSignError),
     /// The paired phone did not sign.
     Phone(PhoneSignFailure),
+    /// A request carried local card binding (`reader_filter` or
+    /// `expected_serial`) while targeting the paired phone.
+    LocalBindingOnPhone,
 }
 
 impl fmt::Display for DocumentSignError {
@@ -72,6 +75,9 @@ impl fmt::Display for DocumentSignError {
         match self {
             Self::Reader(error) => write!(f, "{error}"),
             Self::Phone(failure) => write!(f, "{failure}"),
+            Self::LocalBindingOnPhone => {
+                f.write_str("local reader or card serial binding cannot be used with phone signing")
+            }
         }
     }
 }
@@ -186,9 +192,14 @@ fn sign_unreported(
     match source {
         SigningSource::Phone(pair_id) => {
             // The phone takes PIN 2 itself; a PIN typed here is dropped
-            // unused and zeroized.
+            // unused and zeroized. Reject explicit local-reader/serial
+            // binding so a local card request can never silently fall
+            // through to the paired phone.
             drop(pin);
             drop(request.can);
+            if request.reader_filter.is_some() || request.expected_serial.is_some() {
+                return Err(DocumentSignError::LocalBindingOnPhone);
+            }
             let mut outcomes = crate::phone::sign(
                 pair_id,
                 vec![PhoneSignOptions {
@@ -309,5 +320,26 @@ mod tests {
         let claimed = signing_time_at(now);
         assert_eq!(claimed.year, now.year());
         assert_eq!(claimed.second, now.seconds());
+    }
+
+    #[test]
+    fn phone_signing_rejects_local_card_binding() {
+        const SYNTHETIC_PAIR_BYTE: u8 = 0x11;
+        const PAIR_ID_LEN: usize = 16;
+        let pair_id =
+            refineid_rapp_core::ids::PairId::from_array([SYNTHETIC_PAIR_BYTE; PAIR_ID_LEN]);
+        let request = DocumentSignRequest {
+            input: PathBuf::from("sample.pdf"),
+            additional_inputs: Vec::new(),
+            format: Format::Pades,
+            reason: None,
+            stamp_language: StampLanguage::for_windows_language(FINNISH_FINLAND),
+            reader_filter: None,
+            can: None,
+            expected_serial: Some(TokenSerial::new("synthetic-serial".to_owned())),
+        };
+        let error = sign_unreported(SigningSource::Phone(pair_id), request, None)
+            .expect_err("expected_serial must not fall through to phone signing");
+        assert!(matches!(error, DocumentSignError::LocalBindingOnPhone));
     }
 }

@@ -378,6 +378,10 @@ impl ValidatedActivationCode {
     }
 }
 
+/// Shared notice shown when an `EstEID` 2025 card's initial Signature PIN 2
+/// must be changed before document signing is permitted.
+pub const PIN2_CHANGE_NOTICE: &str = "Change PIN 2 so you can sign documents.";
+
 /// Error returned from the PIN-management entrypoints
 /// (`card change-pin*`, `card unblock-pin*`, `card activate`).
 #[derive(Debug)]
@@ -439,6 +443,9 @@ pub enum CardPinError {
     /// card reports two or one tries left, or no readable counter. Nothing
     /// was sent.
     RetryFloor(RetryFloorRefusal),
+    /// `EstEID` 2025 initial Signature PIN 2 has not been changed yet;
+    /// document signing is blocked until the user changes PIN 2.
+    Pin2ChangeRequired,
     /// `card activate` only: the new PINs entered are not exactly the
     /// PINs that await activation. Nothing was sent.
     ActivationEntriesMismatch {
@@ -492,6 +499,7 @@ impl fmt::Display for CardPinError {
                 )
             }
             Self::RetryFloor(refusal) => write!(f, "{refusal}"),
+            Self::Pin2ChangeRequired => f.write_str(PIN2_CHANGE_NOTICE),
             Self::ActivationEntriesMismatch {
                 pin1_awaits,
                 pin2_awaits,
@@ -533,9 +541,7 @@ pub(crate) fn auth_to_card_pin(e: AuthError<impl fmt::Display>) -> CardPinError 
         AuthError::Outcome(o) => CardPinError::Transport(format!("{o}")),
         AuthError::Command(c) => CardPinError::Transport(format!("{c}")),
         AuthError::RetryFloor(r) => CardPinError::RetryFloor(r),
-        AuthError::Pin2ChangeRequired => {
-            CardPinError::Transport("Change PIN 2 so you can sign documents.".to_owned())
-        }
+        AuthError::Pin2ChangeRequired => CardPinError::Pin2ChangeRequired,
         AuthError::PinLength(r) => CardPinError::PinLength(r),
         AuthError::UnsupportedSlot { scheme, slot } => {
             CardPinError::Transport(format!("{slot:?} is not supported under {scheme:?}"))
@@ -561,6 +567,17 @@ pub(crate) fn probe_pin_change_record<T: CardTransport>(
     }
     read_pin_change_record_with_scheme(transport, numbering, slot)
         .unwrap_or(PinChangeRecord::Unreadable)
+}
+
+/// Which card application owns Signature PIN 2 on an Estonian eID card.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum QualifiedApplication {
+    /// Signature PIN 2 lives in the standard PKCS#15 application (`PKCS15_AID`).
+    Standard,
+    /// Signature PIN 2 lives in a distinct qualified-signature application AID.
+    Distinct(refineid_apdu::Aid),
+    /// Neither `PKCS15_AID` nor `EF.DIR` published a qualified-signature profile.
+    Absent,
 }
 
 /// Bound card session.
@@ -591,9 +608,9 @@ pub struct BoundCardSession {
     /// The card's FINEID activation scheme; `None` for cards without
     /// FINEID factory activation (Estonian eID).
     pub scheme: Option<ActivationScheme>,
-    /// Optional non-standard qualified-signature application AID discovered on
-    /// an Estonian eID card (when distinct from `PKCS15_AID`).
-    pub qualified_aid: Option<refineid_apdu::Aid>,
+    /// Qualified-signature application location discovered on an Estonian eID
+    /// card (`Standard` for non-Estonian cards).
+    pub qualified_application: QualifiedApplication,
 }
 
 impl BoundCardSession {
@@ -649,11 +666,10 @@ impl PinManagementCardContext {
         self.session.scheme
     }
 
-    /// Optional non-standard qualified-signature application AID discovered on
-    /// an Estonian eID card.
+    /// Discovered Estonian qualified-signature application location.
     #[must_use]
-    pub const fn qualified_aid(&self) -> Option<&refineid_apdu::Aid> {
-        self.session.qualified_aid.as_ref()
+    pub const fn qualified_application(&self) -> &QualifiedApplication {
+        &self.session.qualified_application
     }
 }
 
@@ -732,37 +748,7 @@ pub fn establish_card_session(
         PinReferenceScheme::Estonian => None,
     };
 
-    let qualified_aid = if numbering == PinReferenceScheme::Estonian {
-        let standard_aid = refineid_apdu::Aid::from_slice(refineid_pkcs15::PKCS15_AID)
-            .map_err(|e| CardPinError::Pkcs15Select(format!("{e}")))?;
-        let discovered = match transport.discover_qualified_signature_profile(&standard_aid) {
-            Ok(profile) => Some(profile),
-            Err(err) if is_slot_absent_error(&err) => {
-                match transport.discover_estonian_qualified_signature_profile() {
-                    Ok(profile) => Some(profile),
-                    Err(dir_err) if is_slot_absent_error(&dir_err) => None,
-                    Err(dir_err) => {
-                        return Err(CardPinError::Transport(format!(
-                            "EstEID qualified profile discovery: {dir_err}"
-                        )));
-                    }
-                }
-            }
-            Err(err) => {
-                return Err(CardPinError::Transport(format!(
-                    "EstEID qualified profile discovery: {err}"
-                )));
-            }
-        };
-        transport
-            .select_pkcs15_application()
-            .map_err(|e| CardPinError::Pkcs15Select(format!("{e}")))?;
-        discovered
-            .map(|profile| profile.application_aid().clone())
-            .filter(|aid| aid.as_bytes() != refineid_pkcs15::PKCS15_AID)
-    } else {
-        None
-    };
+    let qualified_application = discover_qualified_application(&mut transport, numbering)?;
 
     Ok(BoundCardSession {
         reader_id,
@@ -771,7 +757,49 @@ pub fn establish_card_session(
         model,
         numbering,
         scheme,
-        qualified_aid,
+        qualified_application,
+    })
+}
+
+/// Discover which application holds Signature PIN 2 on an Estonian eID card,
+/// restoring `PKCS15_AID` before returning.
+fn discover_qualified_application<T: CardTransport>(
+    transport: &mut T,
+    numbering: PinReferenceScheme,
+) -> Result<QualifiedApplication, CardPinError> {
+    if numbering != PinReferenceScheme::Estonian {
+        return Ok(QualifiedApplication::Standard);
+    }
+    let standard_aid = refineid_apdu::Aid::from_slice(refineid_pkcs15::PKCS15_AID)
+        .map_err(|e| CardPinError::Pkcs15Select(format!("{e}")))?;
+    let discovered = match transport.discover_qualified_signature_profile(&standard_aid) {
+        Ok(profile) => Some(profile),
+        Err(err) if is_slot_absent_error(&err) => {
+            match transport.discover_estonian_qualified_signature_profile() {
+                Ok(profile) => Some(profile),
+                Err(dir_err) if is_slot_absent_error(&dir_err) => None,
+                Err(dir_err) => {
+                    return Err(CardPinError::Transport(format!(
+                        "EstEID qualified profile discovery: {dir_err}"
+                    )));
+                }
+            }
+        }
+        Err(err) => {
+            return Err(CardPinError::Transport(format!(
+                "EstEID qualified profile discovery: {err}"
+            )));
+        }
+    };
+    transport
+        .select_pkcs15_application()
+        .map_err(|e| CardPinError::Pkcs15Select(format!("{e}")))?;
+    Ok(match discovered {
+        Some(profile) if profile.application_aid().as_bytes() == refineid_pkcs15::PKCS15_AID => {
+            QualifiedApplication::Standard
+        }
+        Some(profile) => QualifiedApplication::Distinct(profile.application_aid().clone()),
+        None => QualifiedApplication::Absent,
     })
 }
 
@@ -786,20 +814,58 @@ const fn is_slot_absent_error<E>(error: &refineid_pkcs15::Pkcs15Error<E>) -> boo
     )
 }
 
-/// Select the discovered non-standard qualified-signature application AID on
-/// Estonian eID cards before PIN 2 probes and management commands.
+/// Select the discovered Estonian qualified-signature application AID before
+/// PIN 2 probes or management commands. Refuses if discovery found no
+/// qualified-signature profile on the card.
+pub(crate) fn select_qualified_application_for_pin2<T: CardTransport>(
+    transport: &mut T,
+    numbering: PinReferenceScheme,
+    qualified_application: &QualifiedApplication,
+) -> Result<(), CardPinError> {
+    if numbering != PinReferenceScheme::Estonian {
+        return Ok(());
+    }
+    match qualified_application {
+        QualifiedApplication::Standard => Ok(()),
+        QualifiedApplication::Distinct(aid) => transport
+            .select_application(aid)
+            .map_err(|e| CardPinError::Pkcs15Select(format!("select qualified app: {e}"))),
+        QualifiedApplication::Absent => Err(CardPinError::Pkcs15Select(
+            "EstEID qualified-signature application was not found on the card".to_owned(),
+        )),
+    }
+}
+
+/// Restore `PKCS15_AID` after probing or operating inside a distinct Estonian
+/// qualified-signature application.
+pub(crate) fn restore_pkcs15_after_qualified_application<T: CardTransport>(
+    transport: &mut T,
+    numbering: PinReferenceScheme,
+    qualified_application: &QualifiedApplication,
+) -> Result<(), CardPinError> {
+    if numbering == PinReferenceScheme::Estonian
+        && matches!(qualified_application, QualifiedApplication::Distinct(_))
+    {
+        transport
+            .select_pkcs15_application()
+            .map_err(|e| CardPinError::Pkcs15Select(format!("{e}")))?;
+    }
+    Ok(())
+}
+
+/// Select the discovered Estonian qualified-signature application AID before
+/// PIN 2 probes and management commands.
 fn select_pin2_application_if_needed<T: CardTransport>(
     transport: &mut T,
     ctx: &PinManagementCardContext,
     slot: PinSlot,
 ) -> Result<(), CardPinError> {
-    if ctx.numbering() == PinReferenceScheme::Estonian
-        && slot == PinSlot::Pin2
-        && let Some(aid) = ctx.qualified_aid()
-    {
-        transport
-            .select_application(aid)
-            .map_err(|e| CardPinError::Pkcs15Select(format!("select qualified app: {e}")))?;
+    if slot == PinSlot::Pin2 {
+        select_qualified_application_for_pin2(
+            transport,
+            ctx.numbering(),
+            ctx.qualified_application(),
+        )?;
     }
     Ok(())
 }
@@ -811,13 +877,12 @@ fn restore_pkcs15_if_pin2_selected<T: CardTransport>(
     ctx: &PinManagementCardContext,
     slot: PinSlot,
 ) -> Result<(), CardPinError> {
-    if ctx.numbering() == PinReferenceScheme::Estonian
-        && slot == PinSlot::Pin2
-        && ctx.qualified_aid().is_some()
-    {
-        transport
-            .select_pkcs15_application()
-            .map_err(|e| CardPinError::Pkcs15Select(format!("{e}")))?;
+    if slot == PinSlot::Pin2 {
+        restore_pkcs15_after_qualified_application(
+            transport,
+            ctx.numbering(),
+            ctx.qualified_application(),
+        )?;
     }
     Ok(())
 }
@@ -1065,6 +1130,9 @@ pub struct ActivationCardContext {
     /// The FINEID card model identified by ATR matching at
     /// session open, when recognized.
     pub model: Option<FineidCardModel>,
+    /// Qualified-signature application location discovered on an Estonian eID
+    /// card (`Standard` for non-Estonian cards).
+    pub qualified_application: QualifiedApplication,
 }
 
 impl ActivationCardContext {
@@ -1095,6 +1163,7 @@ pub fn classify_card_for_activation(
         scheme: session.scheme,
         bound_serial: session.bound_serial,
         model: session.model,
+        qualified_application: session.qualified_application,
     })
 }
 
