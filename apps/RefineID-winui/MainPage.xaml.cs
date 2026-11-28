@@ -205,6 +205,15 @@ internal sealed partial class MainPage : Page
             if (this.localCard is null && this.contactlessReaderWithoutCan is string reader)
             {
                 await this.PromptAccessNumberAsync(reader).ConfigureAwait(true);
+                if (
+                    this.localCard is LocalCardSnapshot primedCard
+                    && this.isLoaded
+                    && ReferenceEquals(this.Frame?.Content, this)
+                )
+                {
+                    this.OpenCardPage(primedCard, initialTask: null);
+                }
+
                 return;
             }
 
