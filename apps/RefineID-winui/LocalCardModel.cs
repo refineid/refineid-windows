@@ -30,13 +30,6 @@ internal enum DocumentFormat : byte
     AsicE = 2,
 }
 
-/// <summary>What the document page is opened for.</summary>
-internal enum DocumentMode
-{
-    Verify,
-    Sign,
-}
-
 /// <summary>A verified container: its verdict and the report as text.</summary>
 internal sealed class ContainerVerifyReport
 {
@@ -107,9 +100,32 @@ internal sealed class LengthRange
     public bool Accepts(int digits) => digits >= this.Min && digits <= this.Max;
 }
 
+/// <summary>Which PIN task the PIN Codes page should open on.</summary>
+internal enum PinCodeTask
+{
+    ChangePin1,
+    ChangePin2,
+    ResetPin1,
+    ResetPin2,
+}
+
+/// <summary>Navigation payload passed from the main window to the PIN Codes page.</summary>
+internal sealed class CardPageNavigation
+{
+    public string? Reader { get; init; }
+
+    public LocalCardSnapshot? Snapshot { get; init; }
+
+    public PinCodeTask? InitialTask { get; init; }
+}
+
 /// <summary>Snapshot of a local card returned by card-manager inspection.</summary>
 internal sealed class LocalCardSnapshot
 {
+    private const byte FineidRetryLimit = 5;
+    private const byte EstonianRetryLimit = 3;
+    private const byte RetryFloorRefused = 1;
+
     [JsonPropertyName("reader")]
     public string Reader { get; init; } = string.Empty;
 
@@ -128,6 +144,14 @@ internal sealed class LocalCardSnapshot
     /// </summary>
     [JsonPropertyName("organization_card")]
     public bool OrganizationCard { get; init; }
+
+    /// <summary>Whether the card answered to Estonian eID numbering.</summary>
+    [JsonPropertyName("estonian_card")]
+    public bool EstonianCard { get; init; }
+
+    /// <summary>Pristine PIN retry limit for the card's numbering (5 for FINEID, 3 for EstEID).</summary>
+    [JsonPropertyName("retry_limit")]
+    public byte RetryLimit { get; init; }
 
     [JsonPropertyName("activation_code_length")]
     public int? ActivationCodeLength { get; init; }
@@ -176,6 +200,13 @@ internal sealed class LocalCardSnapshot
     [JsonPropertyName("pin2_awaits_activation")]
     public bool Pin2AwaitsActivation { get; init; }
 
+    /// <summary>
+    /// Whether the card requires changing its initial Signature PIN 2 before
+    /// document signing is allowed (EstEID 2025 DF 2F == 00).
+    /// </summary>
+    [JsonPropertyName("pin2_requires_change_before_signing")]
+    public bool Pin2RequiresChangeBeforeSigning { get; init; }
+
     [JsonPropertyName("pin1")]
     public CredentialStatus? Pin1 { get; init; }
 
@@ -190,6 +221,80 @@ internal sealed class LocalCardSnapshot
 
     [JsonPropertyName("pin2_changed")]
     public bool? Pin2Changed { get; init; }
+
+    /// <summary>Effective pristine PIN retry limit for display.</summary>
+    [JsonIgnore]
+    public byte EffectiveRetryLimit =>
+        this.RetryLimit > 0
+            ? this.RetryLimit
+            : (this.EstonianCard ? EstonianRetryLimit : FineidRetryLimit);
+
+    /// <summary>Whether Basic PIN 1 is locked or on its last attempt (1-try floor).</summary>
+    [JsonIgnore]
+    public bool Pin1BelowFloor => IsPinBelowFloor(this.Pin1);
+
+    /// <summary>Whether Signature PIN 2 is locked or on its last attempt (1-try floor).</summary>
+    [JsonIgnore]
+    public bool Pin2BelowFloor => IsPinBelowFloor(this.Pin2);
+
+    /// <summary>Whether the PUK is on its last attempt (refused by the 1-try floor).</summary>
+    [JsonIgnore]
+    public bool PukOnLastTry =>
+        this.Puk is { State: "ready", AttemptsRemaining: RetryFloorRefused };
+
+    /// <summary>Whether the PUK is blocked (locked / 0 tries) or on its last attempt.</summary>
+    [JsonIgnore]
+    public bool PukUnavailable => IsPinBelowFloor(this.Puk);
+
+    /// <summary>Whether any credential requires recovery attention.</summary>
+    [JsonIgnore]
+    public bool NeedsRecovery =>
+        !this.LooksUnactivated
+        && (this.PukUnavailable || this.Pin1BelowFloor || this.Pin2BelowFloor);
+
+    /// <summary>Whether the PUK can currently be used to reset a PIN.</summary>
+    [JsonIgnore]
+    public bool PukCanReset => this.Puk is not null && !this.PukUnavailable;
+
+    /// <summary>Whether PIN 1 can currently be changed with the current PIN 1.</summary>
+    [JsonIgnore]
+    public bool CanChangePin1 =>
+        !this.LooksUnactivated && this.Pin1 is not null && !this.Pin1BelowFloor;
+
+    /// <summary>Whether PIN 2 can currently be changed with the current PIN 2.</summary>
+    [JsonIgnore]
+    public bool CanChangePin2 =>
+        !this.LooksUnactivated && this.Pin2 is not null && !this.Pin2BelowFloor;
+
+    /// <summary>Whether this card can currently sign documents.</summary>
+    [JsonIgnore]
+    public bool CanSign =>
+        !this.LooksUnactivated
+        && this.Pin2 is not null
+        && !this.Pin2BelowFloor
+        && !this.Pin2RequiresChangeBeforeSigning
+        && !string.IsNullOrEmpty(this.Serial);
+
+    /// <summary>Whether the PIN Codes page should open automatically once for this card.</summary>
+    [JsonIgnore]
+    public bool OpensPinCodesAutomatically =>
+        this.LooksUnactivated || this.NeedsRecovery || this.Pin2RequiresChangeBeforeSigning;
+
+    /// <summary>Stable per-card identity key (`reader\u001fserial`), or null without a serial.</summary>
+    [JsonIgnore]
+    public string? IdentityKey =>
+        string.IsNullOrEmpty(this.Serial) ? null : $"{this.Reader}\u001f{this.Serial}";
+
+    private static bool IsPinBelowFloor(CredentialStatus? status) =>
+        status is not null
+        && (
+            string.Equals(status.State, "locked", StringComparison.Ordinal)
+            || (
+                string.Equals(status.State, "ready", StringComparison.Ordinal)
+                && status.AttemptsRemaining is byte retries
+                && retries <= RetryFloorRefused
+            )
+        );
 }
 
 /// <summary>What a PACE-protected contactless session reports about the card.</summary>
@@ -242,6 +347,7 @@ internal sealed class MutationResult
 [JsonSerializable(typeof(NativeEnvelope<MutationResult>))]
 [JsonSerializable(typeof(NativeEnvelope<ContainerVerifyReport>))]
 [JsonSerializable(typeof(NativeEnvelope<DocumentSignReport>))]
+[JsonSerializable(typeof(string[]))]
 internal sealed partial class LocalCardJsonContext : JsonSerializerContext;
 
 /// Mirror of the settings-ffi JSON for the local-card lane probe.

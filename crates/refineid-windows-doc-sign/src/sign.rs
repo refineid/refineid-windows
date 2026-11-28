@@ -17,31 +17,45 @@ use std::path::PathBuf;
 
 use refineid_doc_sign::cades::SigningTime;
 use refineid_doc_sign::document::Format;
+use refineid_doc_sign::identity::TokenSerial;
 use refineid_doc_sign::pades::{SignatureMetadata, StampLanguage, VisibleSignature};
 use refineid_doc_sign::pin::{PinBytes, PinEntryError, PromptedPin};
 use refineid_doc_sign::remote::PhoneSignOptions;
-use refineid_doc_sign::service::reader::{ReaderSignError, SignOptions};
+pub use refineid_doc_sign::service::reader::ReaderSignError;
+use refineid_doc_sign::service::reader::SignOptions;
 use refineid_doc_sign::service::{
     DEFAULT_TIMESTAMP_AUTHORITY, DocumentRequest, SignErrorKind, SignOutput, SignReport, SignSlot,
     SigningBuild,
 };
 use refineid_doc_sign::signed_name::PendingSignedName;
 use refineid_doc_sign::x509::DateTime;
+use refineid_pace::Can;
 use refineid_pcsc::PcscBackend;
 
 use crate::phone::{PhoneSignFailure, SigningSource};
 
-/// One document to sign, as the user asked for it.
+/// One signing request, as the user asked for it: a single document or an
+/// `ASiC-E` container holding `input` plus `additional_inputs`.
 #[derive(Debug)]
 pub struct DocumentSignRequest {
-    /// The file to sign.
+    /// The primary file to sign.
     pub input: PathBuf,
+    /// Additional files packaged into the same `ASiC-E` container (`PAdES`
+    /// signs one PDF per request).
+    pub additional_inputs: Vec<PathBuf>,
     /// The signed PDF with its seal, or an `ASiC-E` container.
     pub format: Format,
     /// The reason recorded in a PDF signature, when the user gave one.
     pub reason: Option<String>,
     /// The language of the seal on a PDF: the user's interface language.
     pub stamp_language: StampLanguage,
+    /// Exact PC/SC reader filter when targeting a specific local reader.
+    pub reader_filter: Option<String>,
+    /// Stored or prompted CAN for contactless PACE signing.
+    pub can: Option<Can>,
+    /// Card serial displayed to the user, enforced before and inside the PIN
+    /// transaction to prevent card-swap signing.
+    pub expected_serial: Option<TokenSerial>,
 }
 
 /// Why the document was not signed, by the device that was to sign it.
@@ -51,6 +65,9 @@ pub enum DocumentSignError {
     Reader(ReaderSignError),
     /// The paired phone did not sign.
     Phone(PhoneSignFailure),
+    /// A request carried local card binding (`reader_filter` or
+    /// `expected_serial`) while targeting the paired phone.
+    LocalBindingOnPhone,
 }
 
 impl fmt::Display for DocumentSignError {
@@ -58,6 +75,9 @@ impl fmt::Display for DocumentSignError {
         match self {
             Self::Reader(error) => write!(f, "{error}"),
             Self::Phone(failure) => write!(f, "{failure}"),
+            Self::LocalBindingOnPhone => {
+                f.write_str("local reader or card serial binding cannot be used with phone signing")
+            }
         }
     }
 }
@@ -153,27 +173,33 @@ fn sign_unreported(
 ) -> Result<SignReport, DocumentSignError> {
     crate::http::install();
     let now = refineid_doc_sign::now_date_time();
-    let output = SignOutput::SignedName(PendingSignedName::new(
-        vec![request.input.clone()],
-        request.format,
-        now,
-    ));
+    let mut all_inputs = Vec::with_capacity(1 + request.additional_inputs.len());
+    all_inputs.push(request.input.clone());
+    all_inputs.extend(request.additional_inputs.iter().cloned());
+    let output = SignOutput::SignedName(PendingSignedName::new(all_inputs, request.format, now));
     let anchors = match source {
         SigningSource::Phone(_) => crate::signer_anchors::for_phone(now),
         SigningSource::Reader => crate::signer_anchors::for_card(now),
     };
-    let document = document_request(
+    let mut document = document_request(
         request.format,
         request.reason,
         request.stamp_language,
         signing_time_at(now),
         anchors.ders,
     );
+    document.additional_inputs = request.additional_inputs;
     match source {
         SigningSource::Phone(pair_id) => {
             // The phone takes PIN 2 itself; a PIN typed here is dropped
-            // unused and zeroized.
+            // unused and zeroized. Reject explicit local-reader/serial
+            // binding so a local card request can never silently fall
+            // through to the paired phone.
             drop(pin);
+            drop(request.can);
+            if request.reader_filter.is_some() || request.expected_serial.is_some() {
+                return Err(DocumentSignError::LocalBindingOnPhone);
+            }
             let mut outcomes = crate::phone::sign(
                 pair_id,
                 vec![PhoneSignOptions {
@@ -198,9 +224,9 @@ fn sign_unreported(
                     output,
                     slot: SignSlot::Qualified,
                     save_cert: None,
-                    reader_filter: None,
-                    can: None,
-                    expected_serial: None,
+                    reader_filter: request.reader_filter,
+                    can: request.can,
+                    expected_serial: request.expected_serial,
                     document: Some(document),
                 },
                 &mut source,
@@ -294,5 +320,26 @@ mod tests {
         let claimed = signing_time_at(now);
         assert_eq!(claimed.year, now.year());
         assert_eq!(claimed.second, now.seconds());
+    }
+
+    #[test]
+    fn phone_signing_rejects_local_card_binding() {
+        const SYNTHETIC_PAIR_BYTE: u8 = 0x11;
+        const PAIR_ID_LEN: usize = 16;
+        let pair_id =
+            refineid_rapp_core::ids::PairId::from_array([SYNTHETIC_PAIR_BYTE; PAIR_ID_LEN]);
+        let request = DocumentSignRequest {
+            input: PathBuf::from("sample.pdf"),
+            additional_inputs: Vec::new(),
+            format: Format::Pades,
+            reason: None,
+            stamp_language: StampLanguage::for_windows_language(FINNISH_FINLAND),
+            reader_filter: None,
+            can: None,
+            expected_serial: Some(TokenSerial::new("synthetic-serial".to_owned())),
+        };
+        let error = sign_unreported(SigningSource::Phone(pair_id), request, None)
+            .expect_err("expected_serial must not fall through to phone signing");
+        assert!(matches!(error, DocumentSignError::LocalBindingOnPhone));
     }
 }

@@ -11,6 +11,7 @@ publish = false
 [dependencies]
 refineid-dev-errors.workspace = true
 refineid-doc-sign.workspace = true
+refineid-pace.workspace = true
 refineid-pcsc.workspace = true
 refineid-pkcs15.workspace = true
 refineid-rapp.workspace = true

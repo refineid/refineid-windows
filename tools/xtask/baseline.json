@@ -7,7 +7,7 @@
   "crates/refineid-dev-errors/src/status.rs": 1,
   "crates/refineid-gui-win32/src/card.rs": 5,
   "crates/refineid-gui-win32/src/identity.rs": 5,
-  "crates/refineid-gui-win32/src/win_main.rs": 299,
+  "crates/refineid-gui-win32/src/win_main.rs": 290,
   "crates/refineid-minidriver/src/card_registrations.rs": 1,
   "crates/refineid-minidriver/src/cardmod.rs": 129,
   "crates/refineid-minidriver/src/ksp.rs": 3,

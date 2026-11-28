@@ -24,216 +24,254 @@
 >
     <Grid>
         <ScrollViewer VerticalScrollBarVisibility="Auto">
-            <!--  The content column grows up to its maximum width and stays at
-                  the left edge of wider windows.  -->
-            <Grid>
-                <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="*" MaxWidth="920" />
-                </Grid.ColumnDefinitions>
-                <StackPanel x:Name="ActionRoot" Padding="32,20,32,40" Spacing="20">
-                    <!--  The outcome of the last operation, and nothing else.  -->
-                    <InfoBar
-                        x:Name="StatusInfoBar"
-                        AutomationProperties.AutomationId="StatusInfoBar"
-                        IsClosable="True"
-                        IsOpen="False"
-                    />
+            <StackPanel x:Name="ActionRoot" Padding="20" HorizontalAlignment="Stretch" Spacing="10">
+                <InfoBar
+                    x:Name="StatusInfoBar"
+                    AutomationProperties.AutomationId="StatusInfoBar"
+                    IsClosable="True"
+                    IsOpen="False"
+                />
 
-                    <!--  Shown only while more than one reader holds a card.  -->
-                    <ComboBox
-                        x:Name="ReaderComboBox"
-                        x:Uid="ReaderComboBox"
-                        HorizontalAlignment="Stretch"
-                        AutomationProperties.AutomationId="ReaderComboBox"
-                        AutomationProperties.Name="Card reader"
-                        Header="Card reader"
-                        SelectionChanged="ReaderComboBox_SelectionChanged"
-                        Visibility="Collapsed"
-                    />
+                <!--  Shown only while more than one reader holds a card.  -->
+                <ComboBox
+                    x:Name="ReaderComboBox"
+                    x:Uid="ReaderComboBox"
+                    HorizontalAlignment="Stretch"
+                    AutomationProperties.AutomationId="ReaderComboBox"
+                    AutomationProperties.Name="Card reader"
+                    Header="Card reader"
+                    SelectionChanged="ReaderComboBox_SelectionChanged"
+                    Visibility="Collapsed"
+                />
 
-                    <Expander
-                        x:Name="NfcExpander"
-                        x:Uid="NfcExpander"
-                        HorizontalAlignment="Stretch"
-                        HorizontalContentAlignment="Stretch"
-                        AutomationProperties.AutomationId="NfcExpander"
-                        AutomationProperties.Name="Contactless NFC"
-                        Header="Contactless NFC"
+                <!--  Contactless NFC priming (shown alone when a contactless card needs CAN,
+                      or collapsed beneath the PIN panel for activated cards).  -->
+                <Expander
+                    x:Name="NfcExpander"
+                    x:Uid="NfcExpander"
+                    HorizontalAlignment="Stretch"
+                    HorizontalContentAlignment="Stretch"
+                    AutomationProperties.AutomationId="NfcExpander"
+                    AutomationProperties.Name="Contactless NFC"
+                    CornerRadius="10"
+                    Header="Contactless NFC"
+                    Visibility="Collapsed"
+                >
+                    <StackPanel Padding="0,8,0,4" Spacing="10">
+                        <Grid ColumnSpacing="10">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <PasswordBox
+                                x:Name="CanBox"
+                                x:Uid="CanBox"
+                                AutomationProperties.AutomationId="CanBox"
+                                AutomationProperties.Name="Card access number (CAN)"
+                                Header="Card access number (CAN)"
+                                MaxLength="6"
+                                PasswordRevealMode="Peek"
+                            />
+                            <Button
+                                x:Name="EnableNfcButton"
+                                x:Uid="EnableNfcButton"
+                                Grid.Column="1"
+                                VerticalAlignment="Bottom"
+                                AutomationProperties.AutomationId="EnableNfcButton"
+                                AutomationProperties.Name="Enable NFC access"
+                                Click="EnableNfcButton_Click"
+                                Content="Enable NFC access"
+                            />
+                        </Grid>
+                    </StackPanel>
+                </Expander>
+
+                <StackPanel
+                    x:Name="ManagementPanel"
+                    IsHitTestVisible="False"
+                    Opacity="0.6"
+                    Spacing="10"
+                >
+                    <!--  macOS-aligned 4-tab PIN Codes card  -->
+                    <Border
+                        x:Name="PinCodesPanel"
+                        Padding="14"
+                        AutomationProperties.AutomationId="PinCodesPanel"
+                        Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                        BorderBrush="{ThemeResource ControlStrokeColorDefaultBrush}"
+                        BorderThickness="1"
+                        CornerRadius="10"
                         Visibility="Collapsed"
                     >
-                        <StackPanel Padding="0,12,0,4" Spacing="12">
-                            <Grid ColumnSpacing="12">
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="220" />
-                                    <ColumnDefinition Width="Auto" />
-                                </Grid.ColumnDefinitions>
+                        <StackPanel Spacing="10">
+                            <!--  Critical 1-try-floor recovery guidance  -->
+                            <StackPanel
+                                x:Name="RecoveryPanel"
+                                AutomationProperties.AutomationId="RecoveryPanel"
+                                Spacing="4"
+                                Visibility="Collapsed"
+                            >
+                                <TextBlock
+                                    x:Name="RecoveryLine1Text"
+                                    Foreground="{ThemeResource SystemFillColorCriticalBrush}"
+                                    Style="{StaticResource BodyStrongTextBlockStyle}"
+                                    TextWrapping="WrapWholeWords"
+                                />
+                                <TextBlock
+                                    x:Name="RecoveryLine2Text"
+                                    Foreground="{ThemeResource SystemFillColorCriticalBrush}"
+                                    TextWrapping="WrapWholeWords"
+                                />
+                            </StackPanel>
+
+                            <!--  EstEID 2025 unchanged initial PIN 2 guidance  -->
+                            <TextBlock
+                                x:Name="CardPagePin2Notice"
+                                x:Uid="CardPagePin2Notice"
+                                AutomationProperties.AutomationId="CardPagePin2Notice"
+                                Foreground="{ThemeResource SystemFillColorCautionBrush}"
+                                Text="Change PIN 2 so you can sign documents."
+                                TextWrapping="WrapWholeWords"
+                                Visibility="Collapsed"
+                            />
+
+                            <!--  Segmented-style 4-task bar matching macOS PinCodesView  -->
+                            <Border
+                                x:Name="TaskTabsContainer"
+                                Padding="3"
+                                Background="{ThemeResource SubtleFillColorSecondaryBrush}"
+                                BorderBrush="{ThemeResource ControlStrokeColorDefaultBrush}"
+                                BorderThickness="1"
+                                CornerRadius="8"
+                                Visibility="Collapsed"
+                            >
+                                <Grid x:Name="TaskTabsGrid" ColumnSpacing="4">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition x:Name="ChangePin1Col" Width="*" />
+                                        <ColumnDefinition x:Name="ChangePin2Col" Width="*" />
+                                        <ColumnDefinition x:Name="ResetPin1Col" Width="*" />
+                                        <ColumnDefinition x:Name="ResetPin2Col" Width="*" />
+                                    </Grid.ColumnDefinitions>
+                                    <ToggleButton
+                                        x:Name="ChangePin1Tab"
+                                        x:Uid="ChangePin1Tab"
+                                        Grid.Column="0"
+                                        HorizontalAlignment="Stretch"
+                                        AutomationProperties.AutomationId="ChangePin1Tab"
+                                        Click="TaskTab_Click"
+                                        Content="Change PIN 1"
+                                        CornerRadius="6"
+                                    />
+                                    <ToggleButton
+                                        x:Name="ChangePin2Tab"
+                                        x:Uid="ChangePin2Tab"
+                                        Grid.Column="1"
+                                        HorizontalAlignment="Stretch"
+                                        AutomationProperties.AutomationId="ChangePin2Tab"
+                                        Click="TaskTab_Click"
+                                        Content="Change PIN 2"
+                                        CornerRadius="6"
+                                    />
+                                    <ToggleButton
+                                        x:Name="ResetPin1Tab"
+                                        x:Uid="ResetPin1Tab"
+                                        Grid.Column="2"
+                                        HorizontalAlignment="Stretch"
+                                        AutomationProperties.AutomationId="ResetPin1Tab"
+                                        Click="TaskTab_Click"
+                                        Content="Reset PIN 1"
+                                        CornerRadius="6"
+                                    />
+                                    <ToggleButton
+                                        x:Name="ResetPin2Tab"
+                                        x:Uid="ResetPin2Tab"
+                                        Grid.Column="3"
+                                        HorizontalAlignment="Stretch"
+                                        AutomationProperties.AutomationId="ResetPin2Tab"
+                                        Click="TaskTab_Click"
+                                        Content="Reset PIN 2"
+                                        CornerRadius="6"
+                                    />
+                                </Grid>
+                            </Border>
+
+                            <!--  Single 3-field form for the selected PIN task  -->
+                            <StackPanel x:Name="PinFormPanel" Spacing="10" Visibility="Collapsed">
                                 <PasswordBox
-                                    x:Name="CanBox"
-                                    x:Uid="CanBox"
-                                    AutomationProperties.AutomationId="CanBox"
-                                    AutomationProperties.Name="Card access number (CAN)"
-                                    Header="Card access number (CAN)"
-                                    MaxLength="6"
+                                    x:Name="FirstSecretBox"
+                                    AutomationProperties.AutomationId="FirstSecretBox"
+                                    MaxLength="12"
+                                    PasswordChanged="PinEntry_Changed"
+                                    PasswordRevealMode="Peek"
+                                />
+                                <PasswordBox
+                                    x:Name="NewSecretBox"
+                                    AutomationProperties.AutomationId="NewSecretBox"
+                                    MaxLength="12"
+                                    PasswordChanged="PinEntry_Changed"
+                                    PasswordRevealMode="Peek"
+                                />
+                                <PasswordBox
+                                    x:Name="ConfirmSecretBox"
+                                    AutomationProperties.AutomationId="ConfirmSecretBox"
+                                    MaxLength="12"
+                                    PasswordChanged="PinEntry_Changed"
                                     PasswordRevealMode="Peek"
                                 />
                                 <Button
-                                    x:Name="EnableNfcButton"
-                                    x:Uid="EnableNfcButton"
-                                    Grid.Column="1"
-                                    VerticalAlignment="Bottom"
-                                    AutomationProperties.AutomationId="EnableNfcButton"
-                                    AutomationProperties.Name="Enable NFC access"
-                                    Click="EnableNfcButton_Click"
-                                    Content="Enable NFC access"
+                                    x:Name="PinActionButton"
+                                    HorizontalAlignment="Left"
+                                    AutomationProperties.AutomationId="PinActionButton"
+                                    Click="PinActionButton_Click"
+                                    IsEnabled="False"
+                                    Style="{StaticResource AccentButtonStyle}"
                                 />
-                            </Grid>
+                            </StackPanel>
+
+                            <!--  Attempts left footer: shown only when any counter is below full  -->
+                            <StackPanel
+                                x:Name="AttemptsPanel"
+                                AutomationProperties.AutomationId="AttemptsPanel"
+                                Orientation="Horizontal"
+                                Spacing="10"
+                                Visibility="Collapsed"
+                            >
+                                <TextBlock
+                                    x:Name="AttemptsLeftLabel"
+                                    x:Uid="AttemptsLeftLabel"
+                                    Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                    Style="{StaticResource CaptionTextBlockStyle}"
+                                    Text="Attempts left:"
+                                />
+                                <StackPanel
+                                    x:Name="AttemptsEntriesPanel"
+                                    Orientation="Horizontal"
+                                    Spacing="10"
+                                />
+                            </StackPanel>
                         </StackPanel>
-                    </Expander>
+                    </Border>
 
-                    <StackPanel
-                        x:Name="ManagementPanel"
-                        IsHitTestVisible="False"
-                        Opacity="0.6"
-                        Spacing="12"
+                    <!--  Card activation section (shown alone while awaiting activation)  -->
+                    <Border
+                        x:Name="ActivationBorder"
+                        Padding="14"
+                        Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                        BorderBrush="{ThemeResource ControlStrokeColorDefaultBrush}"
+                        BorderThickness="1"
+                        CornerRadius="10"
+                        Visibility="Collapsed"
                     >
-                        <Expander
-                            x:Name="ChangePinExpander"
-                            x:Uid="ChangePinExpander"
-                            HorizontalAlignment="Stretch"
-                            HorizontalContentAlignment="Stretch"
-                            AutomationProperties.AutomationId="ChangePinExpander"
-                            AutomationProperties.Name="Change PIN"
-                            Header="Change PIN"
-                            Visibility="Collapsed"
-                        >
-                            <StackPanel Padding="0,12,0,4" Spacing="10">
-                                <ComboBox
-                                    x:Name="ChangeSlotBox"
-                                    x:Uid="ChangeSlotBox"
-                                    AutomationProperties.AutomationId="ChangeSlotBox"
-                                    AutomationProperties.Name="Credential to change"
-                                    Header="Credential"
-                                    SelectedIndex="0"
-                                >
-                                    <ComboBoxItem
-                                        x:Uid="ChangeSlotPin1Item"
-                                        Content="Basic PIN 1"
-                                    />
-                                    <ComboBoxItem
-                                        x:Uid="ChangeSlotPin2Item"
-                                        Content="Signature PIN 2"
-                                    />
-                                </ComboBox>
-                                <PasswordBox
-                                    x:Name="CurrentPinBox"
-                                    x:Uid="CurrentPinBox"
-                                    AutomationProperties.AutomationId="CurrentPinBox"
-                                    AutomationProperties.Name="Current PIN"
-                                    Header="Current PIN"
-                                    MaxLength="12"
-                                    PasswordRevealMode="Peek"
-                                />
-                                <PasswordBox
-                                    x:Name="NewPinBox"
-                                    AutomationProperties.AutomationId="NewPinBox"
-                                    MaxLength="12"
-                                    PasswordRevealMode="Peek"
-                                />
-                                <PasswordBox
-                                    x:Name="NewPinConfirmationBox"
-                                    AutomationProperties.AutomationId="NewPinConfirmationBox"
-                                    MaxLength="12"
-                                    PasswordRevealMode="Peek"
-                                />
-                                <Button
-                                    x:Name="ChangePinButton"
-                                    x:Uid="ChangePinButton"
-                                    HorizontalAlignment="Left"
-                                    AutomationProperties.AutomationId="ChangePinButton"
-                                    AutomationProperties.Name="Change PIN"
-                                    Click="ChangePinButton_Click"
-                                    Content="Change PIN"
-                                />
-                            </StackPanel>
-                        </Expander>
-
-                        <Expander
-                            x:Name="UnblockPinExpander"
-                            x:Uid="UnblockPinExpander"
-                            HorizontalAlignment="Stretch"
-                            HorizontalContentAlignment="Stretch"
-                            AutomationProperties.AutomationId="UnblockPinExpander"
-                            AutomationProperties.Name="Reset PIN (PUK)"
-                            Header="Reset PIN (PUK)"
-                            Visibility="Collapsed"
-                        >
-                            <StackPanel Padding="0,12,0,4" Spacing="10">
-                                <ComboBox
-                                    x:Name="UnblockSlotBox"
-                                    x:Uid="UnblockSlotBox"
-                                    AutomationProperties.AutomationId="UnblockSlotBox"
-                                    AutomationProperties.Name="Credential to reset"
-                                    Header="Credential"
-                                    SelectedIndex="1"
-                                >
-                                    <ComboBoxItem
-                                        x:Uid="UnblockSlotPin1Item"
-                                        Content="Basic PIN 1"
-                                    />
-                                    <ComboBoxItem
-                                        x:Uid="UnblockSlotPin2Item"
-                                        Content="Signature PIN 2"
-                                    />
-                                </ComboBox>
-                                <PasswordBox
-                                    x:Name="PukBox"
-                                    x:Uid="PukBox"
-                                    AutomationProperties.AutomationId="PukBox"
-                                    AutomationProperties.Name="Recovery code (PUK)"
-                                    Header="Recovery code (PUK)"
-                                    MaxLength="12"
-                                    PasswordRevealMode="Peek"
-                                />
-                                <PasswordBox
-                                    x:Name="UnblockNewPinBox"
-                                    AutomationProperties.AutomationId="UnblockNewPinBox"
-                                    MaxLength="12"
-                                    PasswordRevealMode="Peek"
-                                />
-                                <PasswordBox
-                                    x:Name="UnblockConfirmationBox"
-                                    AutomationProperties.AutomationId="UnblockConfirmationBox"
-                                    MaxLength="12"
-                                    PasswordRevealMode="Peek"
-                                />
-                                <Button
-                                    x:Name="ResetPinButton"
-                                    x:Uid="ResetPinButton"
-                                    HorizontalAlignment="Left"
-                                    AutomationProperties.AutomationId="ResetPinButton"
-                                    AutomationProperties.Name="Reset PIN"
-                                    Click="UnblockPinButton_Click"
-                                    Content="Reset PIN"
-                                />
-                            </StackPanel>
-                        </Expander>
-
-                        <!--  A plain section, not a fold: for a card that waits
-                              for its activation it is the whole page. It and
-                              the sections above appear only from an inspected
-                              card, which also names the heading.  -->
                         <StackPanel
                             x:Name="ActivationPanel"
                             x:Uid="ActivationPanel"
-                            Padding="16,12,16,16"
                             AutomationProperties.AutomationId="ActivationPanel"
                             Spacing="10"
-                            Visibility="Collapsed"
                         >
                             <TextBlock
                                 x:Name="ActivationHeading"
                                 x:Uid="ActivationHeading"
-                                Margin="0,0,0,10"
+                                Margin="0,0,0,6"
                                 AutomationProperties.HeadingLevel="Level2"
                                 Style="{StaticResource BodyStrongTextBlockStyle}"
                             />
@@ -249,8 +287,8 @@
                                     AutomationProperties.Name="Activation PIN from letter"
                                     Header="Activation PIN from letter"
                                     MaxLength="8"
-                                    PasswordRevealMode="Peek"
                                     PasswordChanged="ActivationEntry_Changed"
+                                    PasswordRevealMode="Peek"
                                 />
                                 <FontIcon
                                     x:Name="ActivationCodeBoxMark"
@@ -261,8 +299,7 @@
                                     Visibility="Collapsed"
                                 />
                             </Grid>
-                            <!--  A PIN and its repeat stand as one thing, apart from the next.  -->
-                            <StackPanel x:Name="ActivationPin1Group" Margin="0,10,0,0" Spacing="10">
+                            <StackPanel x:Name="ActivationPin1Group" Margin="0,6,0,0" Spacing="10">
                                 <Grid ColumnSpacing="8">
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="*" />
@@ -275,8 +312,8 @@
                                         AutomationProperties.Name="New Basic PIN 1"
                                         Header="New Basic PIN 1"
                                         MaxLength="12"
-                                        PasswordRevealMode="Peek"
                                         PasswordChanged="ActivationEntry_Changed"
+                                        PasswordRevealMode="Peek"
                                     />
                                     <FontIcon
                                         x:Name="ActivationPin1BoxMark"
@@ -299,8 +336,8 @@
                                         AutomationProperties.Name="Basic PIN 1 again"
                                         Header="Basic PIN 1 again"
                                         MaxLength="12"
-                                        PasswordRevealMode="Peek"
                                         PasswordChanged="ActivationEntry_Changed"
+                                        PasswordRevealMode="Peek"
                                     />
                                     <FontIcon
                                         x:Name="ActivationPin1ConfirmationBoxMark"
@@ -312,8 +349,7 @@
                                     />
                                 </Grid>
                             </StackPanel>
-                            <!--  A PIN and its repeat stand as one thing, apart from the next.  -->
-                            <StackPanel x:Name="ActivationPin2Group" Margin="0,10,0,0" Spacing="10">
+                            <StackPanel x:Name="ActivationPin2Group" Margin="0,6,0,0" Spacing="10">
                                 <Grid ColumnSpacing="8">
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="*" />
@@ -326,8 +362,8 @@
                                         AutomationProperties.Name="New Signature PIN 2"
                                         Header="New Signature PIN 2"
                                         MaxLength="12"
-                                        PasswordRevealMode="Peek"
                                         PasswordChanged="ActivationEntry_Changed"
+                                        PasswordRevealMode="Peek"
                                     />
                                     <FontIcon
                                         x:Name="ActivationPin2BoxMark"
@@ -350,8 +386,8 @@
                                         AutomationProperties.Name="Signature PIN 2 again"
                                         Header="Signature PIN 2 again"
                                         MaxLength="12"
-                                        PasswordRevealMode="Peek"
                                         PasswordChanged="ActivationEntry_Changed"
+                                        PasswordRevealMode="Peek"
                                     />
                                     <FontIcon
                                         x:Name="ActivationPin2ConfirmationBoxMark"
@@ -363,22 +399,21 @@
                                     />
                                 </Grid>
                             </StackPanel>
-                            <!--  The label comes from Strings/<language>/Resources.resw;
-                                  the English here is the fallback.  -->
                             <Button
                                 x:Name="ActivateButton"
-                                IsEnabled="False"
                                 x:Uid="ActivateButton"
                                 HorizontalAlignment="Left"
                                 AutomationProperties.AutomationId="ActivateButton"
                                 AutomationProperties.Name="Activate identity card"
                                 Click="ActivateButton_Click"
                                 Content="Activate identity card"
+                                IsEnabled="False"
+                                Style="{StaticResource AccentButtonStyle}"
                             />
                         </StackPanel>
-                    </StackPanel>
+                    </Border>
                 </StackPanel>
-            </Grid>
+            </StackPanel>
         </ScrollViewer>
 
         <Border

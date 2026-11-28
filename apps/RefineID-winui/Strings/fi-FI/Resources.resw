@@ -27,47 +27,101 @@
   <resheader name="writer">
     <value>System.Resources.ResXResourceWriter, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value>
   </resheader>
-  <data name="DocumentHeading.Text" xml:space="preserve">
-    <value>Asiakirja</value>
-  </data>
-  <data name="VerifyCard.Header" xml:space="preserve">
-    <value>Tarkasta</value>
-  </data>
-  <data name="VerifyCard.AutomationProperties.Name" xml:space="preserve">
-    <value>Tarkasta asiakirja</value>
-  </data>
-  <data name="VerifyCard.AutomationProperties.HelpText" xml:space="preserve">
-    <value>Tarkasta allekirjoitettu asiakirja kortilla</value>
-  </data>
-  <data name="SignCard.Header" xml:space="preserve">
-    <value>Allekirjoita</value>
-  </data>
-  <data name="SignCard.AutomationProperties.Name" xml:space="preserve">
-    <value>Allekirjoita asiakirja</value>
-  </data>
-  <data name="SignCard.AutomationProperties.HelpText" xml:space="preserve">
-    <value>Allekirjoita asiakirja kortilla</value>
-  </data>
-  <data name="IdentityHeading.Text" xml:space="preserve">
-    <value>Identiteetti</value>
-  </data>
-  <data name="PersonCard.AutomationProperties.Name" xml:space="preserve">
-    <value>Kortinhaltijan identiteetti</value>
-  </data>
   <data name="ForgetIdentityButton.AutomationProperties.Name" xml:space="preserve">
     <value>Unohda</value>
   </data>
   <data name="ForgetIdentityButton.ToolTipService.ToolTip" xml:space="preserve">
     <value>Unohda</value>
   </data>
-  <data name="PinsCard.Header" xml:space="preserve">
-    <value>Tunnusluvut</value>
+  <data name="StatusOkButton.Content" xml:space="preserve">
+    <value>Selvä</value>
   </data>
-  <data name="PinsCard.AutomationProperties.Name" xml:space="preserve">
-    <value>Tunnusluvut</value>
+  <data name="OkAction" xml:space="preserve">
+    <value>Selvä</value>
   </data>
-  <data name="PinsCard.AutomationProperties.HelpText" xml:space="preserve">
-    <value>Vaihda tai palauta lukijassa olevan kortin tunnusluvut</value>
+  <data name="PinCodesButton.AutomationProperties.Name" xml:space="preserve">
+    <value>PIN-koodit</value>
+  </data>
+  <data name="PinCodesButton.ToolTipService.ToolTip" xml:space="preserve">
+    <value>PIN-koodit</value>
+  </data>
+  <data name="PinCodesTitle" xml:space="preserve">
+    <value>PIN-koodit</value>
+  </data>
+  <data name="PinNeedsReset" xml:space="preserve">
+    <value>PIN-koodi on palautettava</value>
+  </data>
+  <data name="RemoteAccessButton.AutomationProperties.Name" xml:space="preserve">
+    <value>Etäkäyttö</value>
+  </data>
+  <data name="RemoteAccessButton.ToolTipService.ToolTip" xml:space="preserve">
+    <value>Etäkäyttö</value>
+  </data>
+  <data name="Pin2ChangeRequiredNotice.Text" xml:space="preserve">
+    <value>Vaihda PIN 2, niin voit allekirjoittaa asiakirjoja.</value>
+  </data>
+  <data name="CardPagePin2Notice.Text" xml:space="preserve">
+    <value>Vaihda PIN 2, niin voit allekirjoittaa asiakirjoja.</value>
+  </data>
+  <data name="Pin2ChangeRequiredText" xml:space="preserve">
+    <value>Vaihda PIN 2, niin voit allekirjoittaa asiakirjoja.</value>
+  </data>
+  <data name="ChooseDocumentsButton.Content" xml:space="preserve">
+    <value>Valitse…</value>
+  </data>
+  <data name="AddDocumentsButton.Content" xml:space="preserve">
+    <value>Lisää…</value>
+  </data>
+  <data name="ClearDocumentsButton.Content" xml:space="preserve">
+    <value>Tyhjennä</value>
+  </data>
+  <data name="FormatPdfRadio.Content" xml:space="preserve">
+    <value>PDF</value>
+  </data>
+  <data name="FormatAsicERadio.Content" xml:space="preserve">
+    <value>ASiC-E</value>
+  </data>
+  <data name="VerifyActionButton.Content" xml:space="preserve">
+    <value>Tarkasta…</value>
+  </data>
+  <data name="SignActionButton.Content" xml:space="preserve">
+    <value>Allekirjoita…</value>
+  </data>
+  <data name="SignActionPlain" xml:space="preserve">
+    <value>Allekirjoita</value>
+  </data>
+  <data name="CancelAction" xml:space="preserve">
+    <value>Peruuta</value>
+  </data>
+  <data name="EnterSignaturePin2" xml:space="preserve">
+    <value>Syötä allekirjoitustunnusluku 2</value>
+  </data>
+  <data name="DropDocumentsSignOrVerify" xml:space="preserve">
+    <value>Pudota asiakirjat tähän allekirjoitettavaksi tai tarkastettavaksi.</value>
+  </data>
+  <data name="DropDocumentsVerifyOnly" xml:space="preserve">
+    <value>Pudota asiakirjat tähän tarkastettavaksi.</value>
+  </data>
+  <data name="RemoveDocumentFormat" xml:space="preserve">
+    <value>Poista {0}</value>
+  </data>
+  <data name="VerifyingDocuments" xml:space="preserve">
+    <value>Tarkastetaan…</value>
+  </data>
+  <data name="SigningDocumentProgress" xml:space="preserve">
+    <value>Allekirjoitetaan asiakirjaa…</value>
+  </data>
+  <data name="DocumentSignedNamed" xml:space="preserve">
+    <value>{0} allekirjoitettu</value>
+  </data>
+  <data name="DocumentsSignedCount" xml:space="preserve">
+    <value>{0} asiakirjaa allekirjoitettu</value>
+  </data>
+  <data name="CardChangedDuringPrompt" xml:space="preserve">
+    <value>Kortti vaihtui. Yritä uudelleen.</value>
+  </data>
+  <data name="BatchChangedDuringPrompt" xml:space="preserve">
+    <value>Valitut asiakirjat muuttuivat. Yritä uudelleen.</value>
   </data>
   <data name="MainPageBusyRing.AutomationProperties.Name" xml:space="preserve">
     <value>Luetaan henkilökortin tietoja</value>
@@ -120,65 +174,95 @@
   <data name="EnableNfcButton.AutomationProperties.Name" xml:space="preserve">
     <value>Ota lähiluku käyttöön</value>
   </data>
-  <data name="ChangePinExpander.Header" xml:space="preserve">
-    <value>Vaihda tunnusluku</value>
+  <data name="ChangePin1Tab.Content" xml:space="preserve">
+    <value>Vaihda PIN 1</value>
   </data>
-  <data name="ChangePinExpander.AutomationProperties.Name" xml:space="preserve">
-    <value>Vaihda tunnusluku</value>
+  <data name="ChangePin1Tab.AutomationProperties.Name" xml:space="preserve">
+    <value>Vaihda PIN 1</value>
   </data>
-  <data name="ChangeSlotBox.Header" xml:space="preserve">
-    <value>Tunnus</value>
+  <data name="ChangePin2Tab.Content" xml:space="preserve">
+    <value>Vaihda PIN 2</value>
   </data>
-  <data name="ChangeSlotBox.AutomationProperties.Name" xml:space="preserve">
-    <value>Vaihdettava tunnus</value>
+  <data name="ChangePin2Tab.AutomationProperties.Name" xml:space="preserve">
+    <value>Vaihda PIN 2</value>
   </data>
-  <data name="ChangeSlotPin1Item.Content" xml:space="preserve">
+  <data name="ResetPin1Tab.Content" xml:space="preserve">
+    <value>Palauta PIN 1</value>
+  </data>
+  <data name="ResetPin1Tab.AutomationProperties.Name" xml:space="preserve">
+    <value>Palauta PIN 1</value>
+  </data>
+  <data name="ResetPin2Tab.Content" xml:space="preserve">
+    <value>Palauta PIN 2</value>
+  </data>
+  <data name="ResetPin2Tab.AutomationProperties.Name" xml:space="preserve">
+    <value>Palauta PIN 2</value>
+  </data>
+  <data name="AttemptsLeftLabel.Text" xml:space="preserve">
+    <value>Yrityksiä jäljellä:</value>
+  </data>
+  <data name="AttemptsBlocked" xml:space="preserve">
+    <value>lukittu</value>
+  </data>
+  <data name="AttemptsUnknown" xml:space="preserve">
+    <value>tuntematon</value>
+  </data>
+  <data name="Pin1Label" xml:space="preserve">
     <value>Perustunnusluku 1</value>
   </data>
-  <data name="ChangeSlotPin2Item.Content" xml:space="preserve">
+  <data name="Pin2Label" xml:space="preserve">
     <value>Allekirjoitustunnusluku 2</value>
   </data>
-  <data name="CurrentPinBox.Header" xml:space="preserve">
-    <value>Nykyinen tunnusluku</value>
+  <data name="CurrentPin1Field" xml:space="preserve">
+    <value>Nykyinen perustunnusluku 1</value>
   </data>
-  <data name="CurrentPinBox.AutomationProperties.Name" xml:space="preserve">
-    <value>Nykyinen tunnusluku</value>
+  <data name="CurrentPin2Field" xml:space="preserve">
+    <value>Nykyinen allekirjoitustunnusluku 2</value>
   </data>
-  <data name="ChangePinButton.Content" xml:space="preserve">
-    <value>Vaihda tunnusluku</value>
+  <data name="PukField" xml:space="preserve">
+    <value>PUK</value>
   </data>
-  <data name="ChangePinButton.AutomationProperties.Name" xml:space="preserve">
-    <value>Vaihda tunnusluku</value>
+  <data name="NewPin1Field" xml:space="preserve">
+    <value>Uusi perustunnusluku 1</value>
   </data>
-  <data name="UnblockPinExpander.Header" xml:space="preserve">
-    <value>Palauta tunnusluku (PUK)</value>
+  <data name="NewPin2Field" xml:space="preserve">
+    <value>Uusi allekirjoitustunnusluku 2</value>
   </data>
-  <data name="UnblockPinExpander.AutomationProperties.Name" xml:space="preserve">
-    <value>Palauta tunnusluku (PUK)</value>
+  <data name="RepeatPin1Field" xml:space="preserve">
+    <value>Perustunnusluku 1 uudelleen</value>
   </data>
-  <data name="UnblockSlotBox.Header" xml:space="preserve">
-    <value>Tunnus</value>
+  <data name="RepeatPin2Field" xml:space="preserve">
+    <value>Allekirjoitustunnusluku 2 uudelleen</value>
   </data>
-  <data name="UnblockSlotBox.AutomationProperties.Name" xml:space="preserve">
-    <value>Palautettava tunnus</value>
+  <data name="ChangePin1Action" xml:space="preserve">
+    <value>Vaihda perustunnusluku 1</value>
   </data>
-  <data name="UnblockSlotPin1Item.Content" xml:space="preserve">
-    <value>Perustunnusluku 1</value>
+  <data name="ChangePin2Action" xml:space="preserve">
+    <value>Vaihda allekirjoitustunnusluku 2</value>
   </data>
-  <data name="UnblockSlotPin2Item.Content" xml:space="preserve">
-    <value>Allekirjoitustunnusluku 2</value>
+  <data name="ResetPin1Action" xml:space="preserve">
+    <value>Palauta perustunnusluku 1</value>
   </data>
-  <data name="PukBox.Header" xml:space="preserve">
-    <value>Palautuskoodi (PUK)</value>
+  <data name="ResetPin2Action" xml:space="preserve">
+    <value>Palauta allekirjoitustunnusluku 2</value>
   </data>
-  <data name="PukBox.AutomationProperties.Name" xml:space="preserve">
-    <value>Palautuskoodi (PUK)</value>
+  <data name="RecoveryPin1Line1" xml:space="preserve">
+    <value>RefineID ei käytä perustunnuslukua 1 viimeisellä yrityksellä.</value>
   </data>
-  <data name="ResetPinButton.Content" xml:space="preserve">
-    <value>Palauta tunnusluku</value>
+  <data name="RecoveryPin1Line2" xml:space="preserve">
+    <value>Palauta perustunnusluku 1 PUK-koodilla tai käytä toista ohjelmistoa.</value>
   </data>
-  <data name="ResetPinButton.AutomationProperties.Name" xml:space="preserve">
-    <value>Palauta tunnusluku</value>
+  <data name="RecoveryPin2Line1" xml:space="preserve">
+    <value>RefineID ei käytä allekirjoitustunnuslukua 2 viimeisellä yrityksellä.</value>
+  </data>
+  <data name="RecoveryPin2Line2" xml:space="preserve">
+    <value>Palauta allekirjoitustunnusluku 2 PUK-koodilla tai käytä toista ohjelmistoa.</value>
+  </data>
+  <data name="RecoveryPukLine1" xml:space="preserve">
+    <value>Palauta kortti toisella ohjelmistolla.</value>
+  </data>
+  <data name="RecoveryPukLine2" xml:space="preserve">
+    <value>RefineID ei käytä viimeistä PUK-yritystä.</value>
   </data>
   <data name="ActivationPanel.AutomationProperties.Name" xml:space="preserve">
     <value>Henkilökortin aktivointi</value>
@@ -243,57 +327,6 @@
   <data name="InsertCardInContactReaderFirst" xml:space="preserve">
     <value>Aseta kortti ensin kontaktilukijaan.</value>
   </data>
-  <data name="FileBox.Header" xml:space="preserve">
-    <value>Tiedosto</value>
-  </data>
-  <data name="FileBox.AutomationProperties.Name" xml:space="preserve">
-    <value>Tiedosto</value>
-  </data>
-  <data name="ChooseFileButton.Content" xml:space="preserve">
-    <value>Valitse</value>
-  </data>
-  <data name="ChooseFileButton.AutomationProperties.Name" xml:space="preserve">
-    <value>Valitse tiedosto</value>
-  </data>
-  <data name="FormatBox.Header" xml:space="preserve">
-    <value>Allekirjoitustapa</value>
-  </data>
-  <data name="FormatBox.AutomationProperties.Name" xml:space="preserve">
-    <value>Allekirjoitustapa</value>
-  </data>
-  <data name="FormatPdfItem.Content" xml:space="preserve">
-    <value>PDF-allekirjoitus</value>
-  </data>
-  <data name="FormatAsicEItem.Content" xml:space="preserve">
-    <value>ASiC-E-paketti</value>
-  </data>
-  <data name="PinBox.Header" xml:space="preserve">
-    <value>Allekirjoitustunnusluku 2</value>
-  </data>
-  <data name="PinBox.AutomationProperties.Name" xml:space="preserve">
-    <value>Allekirjoitustunnusluku 2</value>
-  </data>
-  <data name="ReasonBox.Header" xml:space="preserve">
-    <value>Syy</value>
-  </data>
-  <data name="ReasonBox.AutomationProperties.Name" xml:space="preserve">
-    <value>Syy</value>
-  </data>
-  <data name="SignButton.Content" xml:space="preserve">
-    <value>Allekirjoita</value>
-  </data>
-  <data name="SignButton.AutomationProperties.Name" xml:space="preserve">
-    <value>Allekirjoita</value>
-  </data>
-  <data name="VerifyButton.Content" xml:space="preserve">
-    <value>Tarkasta</value>
-  </data>
-  <data name="VerifyButton.AutomationProperties.Name" xml:space="preserve">
-    <value>Tarkasta</value>
-  </data>
-  <data name="DocumentSignTitle" xml:space="preserve">
-    <value>Allekirjoita</value>
-  </data>
   <data name="DocumentVerifyTitle" xml:space="preserve">
     <value>Tarkasta</value>
   </data>
@@ -309,27 +342,32 @@
   <data name="SignatureInvalid" xml:space="preserve">
     <value>Virheellinen</value>
   </data>
-  <data name="Pin2LengthRule" xml:space="preserve">
-    <value>Allekirjoitustunnusluvun 2 on oltava {0}–{1} numeroa.</value>
-  </data>
-  <data name="ReasonTooLong" xml:space="preserve">
-    <value>Syy on liian pitkä.</value>
-  </data>
-  <data name="SignedDocumentSummary" xml:space="preserve">
-    <value>{0}
-{1} tavua, hyväksytty allekirjoitus, paikallinen tarkastus {2}</value>
-  </data>
-  <data name="DocumentSigned" xml:space="preserve">
-    <value>Allekirjoitettu</value>
-  </data>
-  <data name="SignedDevelopmentBuild" xml:space="preserve">
-    <value>Allekirjoitettu kehitysversiolla alemmalle tasolle kuin julkaistu versio vaatii</value>
-  </data>
   <data name="SignatureDidNotVerify" xml:space="preserve">
     <value>{0}: allekirjoituksen tarkastus ei onnistunut</value>
   </data>
-  <data name="ChooseFileFirst" xml:space="preserve">
-    <value>Valitse ensin tiedosto.</value>
+  <data name="DocumentSignedDevelopment" xml:space="preserve">
+    <value>{0} allekirjoitettu (kehitysversio)</value>
+  </data>
+  <data name="DocumentsSignedCountDevelopment" xml:space="preserve">
+    <value>{0} tiedostoa allekirjoitettu (kehitysversio)</value>
+  </data>
+  <data name="UnexpectedOperationError" xml:space="preserve">
+    <value>Toimintoa ei voitu suorittaa.</value>
+  </data>
+  <data name="NoFilesDropped" xml:space="preserve">
+    <value>Pudota tiedostoja kansioiden sijaan.</value>
+  </data>
+  <data name="PinPromptSummarySingle" xml:space="preserve">
+    <value>{0} — {1} ({2})</value>
+  </data>
+  <data name="PinPromptSummaryBatch" xml:space="preserve">
+    <value>{0} — {1} tiedostoa ({2})</value>
+  </data>
+  <data name="ReaderSelectorBox.AutomationProperties.Name" xml:space="preserve">
+    <value>Kortinlukija</value>
+  </data>
+  <data name="DocumentDropBox.AutomationProperties.Name" xml:space="preserve">
+    <value>Asiakirjat</value>
   </data>
   <data name="CardServiceNotInstalled" xml:space="preserve">
     <value>Korttipalvelua ei ole asennettu.</value>
@@ -363,17 +401,5 @@
   </data>
   <data name="AccessNumberWaitRing.AutomationProperties.Name" xml:space="preserve">
     <value>Pääsykoodia tarkistetaan</value>
-  </data>
-  <data name="NewPin1Field" xml:space="preserve">
-    <value>Uusi perustunnusluku 1</value>
-  </data>
-  <data name="NewPin2Field" xml:space="preserve">
-    <value>Uusi allekirjoitustunnusluku 2</value>
-  </data>
-  <data name="RepeatPin1Field" xml:space="preserve">
-    <value>Perustunnusluku 1 uudelleen</value>
-  </data>
-  <data name="RepeatPin2Field" xml:space="preserve">
-    <value>Allekirjoitustunnusluku 2 uudelleen</value>
   </data>
 </root>

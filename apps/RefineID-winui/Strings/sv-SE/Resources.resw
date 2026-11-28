@@ -27,53 +27,107 @@
   <resheader name="writer">
     <value>System.Resources.ResXResourceWriter, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value>
   </resheader>
-  <data name="DocumentHeading.Text" xml:space="preserve">
-    <value>Dokument</value>
-  </data>
-  <data name="VerifyCard.Header" xml:space="preserve">
-    <value>Verifiera</value>
-  </data>
-  <data name="VerifyCard.AutomationProperties.Name" xml:space="preserve">
-    <value>Verifiera dokument</value>
-  </data>
-  <data name="VerifyCard.AutomationProperties.HelpText" xml:space="preserve">
-    <value>Verifiera ett signerat dokument med kortet</value>
-  </data>
-  <data name="SignCard.Header" xml:space="preserve">
-    <value>Signera</value>
-  </data>
-  <data name="SignCard.AutomationProperties.Name" xml:space="preserve">
-    <value>Signera dokument</value>
-  </data>
-  <data name="SignCard.AutomationProperties.HelpText" xml:space="preserve">
-    <value>Signera ett dokument med kortet</value>
-  </data>
-  <data name="IdentityHeading.Text" xml:space="preserve">
-    <value>Identitet</value>
-  </data>
-  <data name="PersonCard.AutomationProperties.Name" xml:space="preserve">
-    <value>Kortinnehavarens identitet</value>
-  </data>
   <data name="ForgetIdentityButton.AutomationProperties.Name" xml:space="preserve">
     <value>Glöm</value>
   </data>
   <data name="ForgetIdentityButton.ToolTipService.ToolTip" xml:space="preserve">
     <value>Glöm</value>
   </data>
-  <data name="PinsCard.Header" xml:space="preserve">
+  <data name="StatusOkButton.Content" xml:space="preserve">
+    <value>OK</value>
+  </data>
+  <data name="OkAction" xml:space="preserve">
+    <value>OK</value>
+  </data>
+  <data name="PinCodesButton.AutomationProperties.Name" xml:space="preserve">
     <value>PIN-koder</value>
   </data>
-  <data name="PinsCard.AutomationProperties.Name" xml:space="preserve">
+  <data name="PinCodesButton.ToolTipService.ToolTip" xml:space="preserve">
     <value>PIN-koder</value>
   </data>
-  <data name="PinsCard.AutomationProperties.HelpText" xml:space="preserve">
-    <value>Ändra eller återställ PIN-koderna för kortet i läsaren</value>
+  <data name="PinCodesTitle" xml:space="preserve">
+    <value>PIN-koder</value>
+  </data>
+  <data name="PinNeedsReset" xml:space="preserve">
+    <value>En PIN-kod måste återställas</value>
+  </data>
+  <data name="RemoteAccessButton.AutomationProperties.Name" xml:space="preserve">
+    <value>Fjärråtkomst</value>
+  </data>
+  <data name="RemoteAccessButton.ToolTipService.ToolTip" xml:space="preserve">
+    <value>Fjärråtkomst</value>
+  </data>
+  <data name="Pin2ChangeRequiredNotice.Text" xml:space="preserve">
+    <value>Byt PIN 2 för att kunna underteckna dokument.</value>
+  </data>
+  <data name="CardPagePin2Notice.Text" xml:space="preserve">
+    <value>Byt PIN 2 för att kunna underteckna dokument.</value>
+  </data>
+  <data name="Pin2ChangeRequiredText" xml:space="preserve">
+    <value>Byt PIN 2 för att kunna underteckna dokument.</value>
+  </data>
+  <data name="ChooseDocumentsButton.Content" xml:space="preserve">
+    <value>Välj…</value>
+  </data>
+  <data name="AddDocumentsButton.Content" xml:space="preserve">
+    <value>Lägg till…</value>
+  </data>
+  <data name="ClearDocumentsButton.Content" xml:space="preserve">
+    <value>Rensa</value>
+  </data>
+  <data name="FormatPdfRadio.Content" xml:space="preserve">
+    <value>PDF</value>
+  </data>
+  <data name="FormatAsicERadio.Content" xml:space="preserve">
+    <value>ASiC-E</value>
+  </data>
+  <data name="VerifyActionButton.Content" xml:space="preserve">
+    <value>Granska…</value>
+  </data>
+  <data name="SignActionButton.Content" xml:space="preserve">
+    <value>Underteckna…</value>
+  </data>
+  <data name="SignActionPlain" xml:space="preserve">
+    <value>Underteckna</value>
+  </data>
+  <data name="CancelAction" xml:space="preserve">
+    <value>Avbryt</value>
+  </data>
+  <data name="EnterSignaturePin2" xml:space="preserve">
+    <value>Ange signaturkod 2</value>
+  </data>
+  <data name="DropDocumentsSignOrVerify" xml:space="preserve">
+    <value>Släpp dokument här för att underteckna eller granska dem.</value>
+  </data>
+  <data name="DropDocumentsVerifyOnly" xml:space="preserve">
+    <value>Släpp dokument här för att granska dem.</value>
+  </data>
+  <data name="RemoveDocumentFormat" xml:space="preserve">
+    <value>Ta bort {0}</value>
+  </data>
+  <data name="VerifyingDocuments" xml:space="preserve">
+    <value>Granskar…</value>
+  </data>
+  <data name="SigningDocumentProgress" xml:space="preserve">
+    <value>Undertecknar dokumentet…</value>
+  </data>
+  <data name="DocumentSignedNamed" xml:space="preserve">
+    <value>{0} undertecknat</value>
+  </data>
+  <data name="DocumentsSignedCount" xml:space="preserve">
+    <value>{0} dokument undertecknade</value>
+  </data>
+  <data name="CardChangedDuringPrompt" xml:space="preserve">
+    <value>Kortet byttes. Försök igen.</value>
+  </data>
+  <data name="BatchChangedDuringPrompt" xml:space="preserve">
+    <value>De valda dokumenten ändrades. Försök igen.</value>
   </data>
   <data name="MainPageBusyRing.AutomationProperties.Name" xml:space="preserve">
     <value>Läser identitetskortets uppgifter</value>
   </data>
   <data name="DriverLaneHint" xml:space="preserve">
-    <value>Funktionerna för kortet i läsaren behöver FINEID-drivrutinerna. Signering med telefonen via fjärrläsaren fungerar ändå.</value>
+    <value>Funktionerna för kortet i läsaren behöver FINEID-drivrutinerna. Underskrift med telefonen via fjärrläsaren fungerar ändå.</value>
   </data>
   <data name="PairingDialog.Title" xml:space="preserve">
     <value>Fjärrkort</value>
@@ -120,65 +174,95 @@
   <data name="EnableNfcButton.AutomationProperties.Name" xml:space="preserve">
     <value>Aktivera NFC-åtkomst</value>
   </data>
-  <data name="ChangePinExpander.Header" xml:space="preserve">
-    <value>Byt PIN-kod</value>
+  <data name="ChangePin1Tab.Content" xml:space="preserve">
+    <value>Byt PIN 1</value>
   </data>
-  <data name="ChangePinExpander.AutomationProperties.Name" xml:space="preserve">
-    <value>Byt PIN-kod</value>
+  <data name="ChangePin1Tab.AutomationProperties.Name" xml:space="preserve">
+    <value>Byt PIN 1</value>
   </data>
-  <data name="ChangeSlotBox.Header" xml:space="preserve">
-    <value>Kod</value>
+  <data name="ChangePin2Tab.Content" xml:space="preserve">
+    <value>Byt PIN 2</value>
   </data>
-  <data name="ChangeSlotBox.AutomationProperties.Name" xml:space="preserve">
-    <value>Kod att byta</value>
+  <data name="ChangePin2Tab.AutomationProperties.Name" xml:space="preserve">
+    <value>Byt PIN 2</value>
   </data>
-  <data name="ChangeSlotPin1Item.Content" xml:space="preserve">
+  <data name="ResetPin1Tab.Content" xml:space="preserve">
+    <value>Återställ PIN 1</value>
+  </data>
+  <data name="ResetPin1Tab.AutomationProperties.Name" xml:space="preserve">
+    <value>Återställ PIN 1</value>
+  </data>
+  <data name="ResetPin2Tab.Content" xml:space="preserve">
+    <value>Återställ PIN 2</value>
+  </data>
+  <data name="ResetPin2Tab.AutomationProperties.Name" xml:space="preserve">
+    <value>Återställ PIN 2</value>
+  </data>
+  <data name="AttemptsLeftLabel.Text" xml:space="preserve">
+    <value>Försök kvar:</value>
+  </data>
+  <data name="AttemptsBlocked" xml:space="preserve">
+    <value>spärrad</value>
+  </data>
+  <data name="AttemptsUnknown" xml:space="preserve">
+    <value>okänd</value>
+  </data>
+  <data name="Pin1Label" xml:space="preserve">
     <value>Grund PIN 1</value>
   </data>
-  <data name="ChangeSlotPin2Item.Content" xml:space="preserve">
+  <data name="Pin2Label" xml:space="preserve">
     <value>Signaturkod 2</value>
   </data>
-  <data name="CurrentPinBox.Header" xml:space="preserve">
-    <value>Nuvarande PIN-kod</value>
+  <data name="CurrentPin1Field" xml:space="preserve">
+    <value>Nuvarande grund PIN 1</value>
   </data>
-  <data name="CurrentPinBox.AutomationProperties.Name" xml:space="preserve">
-    <value>Nuvarande PIN-kod</value>
+  <data name="CurrentPin2Field" xml:space="preserve">
+    <value>Nuvarande signaturkod 2</value>
   </data>
-  <data name="ChangePinButton.Content" xml:space="preserve">
-    <value>Byt PIN-kod</value>
+  <data name="PukField" xml:space="preserve">
+    <value>PUK</value>
   </data>
-  <data name="ChangePinButton.AutomationProperties.Name" xml:space="preserve">
-    <value>Byt PIN-kod</value>
+  <data name="NewPin1Field" xml:space="preserve">
+    <value>Ny grund PIN 1</value>
   </data>
-  <data name="UnblockPinExpander.Header" xml:space="preserve">
-    <value>Återställ PIN-kod (PUK)</value>
+  <data name="NewPin2Field" xml:space="preserve">
+    <value>Ny signaturkod 2</value>
   </data>
-  <data name="UnblockPinExpander.AutomationProperties.Name" xml:space="preserve">
-    <value>Återställ PIN-kod (PUK)</value>
+  <data name="RepeatPin1Field" xml:space="preserve">
+    <value>Grund PIN 1 igen</value>
   </data>
-  <data name="UnblockSlotBox.Header" xml:space="preserve">
-    <value>Kod</value>
+  <data name="RepeatPin2Field" xml:space="preserve">
+    <value>Signaturkod 2 igen</value>
   </data>
-  <data name="UnblockSlotBox.AutomationProperties.Name" xml:space="preserve">
-    <value>Kod att återställa</value>
+  <data name="ChangePin1Action" xml:space="preserve">
+    <value>Byt grund PIN 1</value>
   </data>
-  <data name="UnblockSlotPin1Item.Content" xml:space="preserve">
-    <value>Grund PIN 1</value>
+  <data name="ChangePin2Action" xml:space="preserve">
+    <value>Byt signaturkod 2</value>
   </data>
-  <data name="UnblockSlotPin2Item.Content" xml:space="preserve">
-    <value>Signaturkod 2</value>
+  <data name="ResetPin1Action" xml:space="preserve">
+    <value>Återställ grund PIN 1</value>
   </data>
-  <data name="PukBox.Header" xml:space="preserve">
-    <value>Återställningskod (PUK)</value>
+  <data name="ResetPin2Action" xml:space="preserve">
+    <value>Återställ signaturkod 2</value>
   </data>
-  <data name="PukBox.AutomationProperties.Name" xml:space="preserve">
-    <value>Återställningskod (PUK)</value>
+  <data name="RecoveryPin1Line1" xml:space="preserve">
+    <value>RefineID använder inte grund PIN 1 på det sista försöket.</value>
   </data>
-  <data name="ResetPinButton.Content" xml:space="preserve">
-    <value>Återställ PIN-kod</value>
+  <data name="RecoveryPin1Line2" xml:space="preserve">
+    <value>Återställ grund PIN 1 med PUK-koden eller använd annan programvara.</value>
   </data>
-  <data name="ResetPinButton.AutomationProperties.Name" xml:space="preserve">
-    <value>Återställ PIN-kod</value>
+  <data name="RecoveryPin2Line1" xml:space="preserve">
+    <value>RefineID använder inte signaturkod 2 på det sista försöket.</value>
+  </data>
+  <data name="RecoveryPin2Line2" xml:space="preserve">
+    <value>Återställ signaturkod 2 med PUK-koden eller använd annan programvara.</value>
+  </data>
+  <data name="RecoveryPukLine1" xml:space="preserve">
+    <value>Återställ kortet med annan programvara.</value>
+  </data>
+  <data name="RecoveryPukLine2" xml:space="preserve">
+    <value>RefineID använder inte det sista PUK-försöket.</value>
   </data>
   <data name="ActivationPanel.AutomationProperties.Name" xml:space="preserve">
     <value>Aktivering av identitetskortet</value>
@@ -243,59 +327,8 @@
   <data name="InsertCardInContactReaderFirst" xml:space="preserve">
     <value>Sätt först in kortet i en kontaktläsare.</value>
   </data>
-  <data name="FileBox.Header" xml:space="preserve">
-    <value>Fil</value>
-  </data>
-  <data name="FileBox.AutomationProperties.Name" xml:space="preserve">
-    <value>Fil</value>
-  </data>
-  <data name="ChooseFileButton.Content" xml:space="preserve">
-    <value>Välj</value>
-  </data>
-  <data name="ChooseFileButton.AutomationProperties.Name" xml:space="preserve">
-    <value>Välj fil</value>
-  </data>
-  <data name="FormatBox.Header" xml:space="preserve">
-    <value>Signeringssätt</value>
-  </data>
-  <data name="FormatBox.AutomationProperties.Name" xml:space="preserve">
-    <value>Signeringssätt</value>
-  </data>
-  <data name="FormatPdfItem.Content" xml:space="preserve">
-    <value>PDF-signatur</value>
-  </data>
-  <data name="FormatAsicEItem.Content" xml:space="preserve">
-    <value>ASiC-E-paket</value>
-  </data>
-  <data name="PinBox.Header" xml:space="preserve">
-    <value>Signaturkod 2</value>
-  </data>
-  <data name="PinBox.AutomationProperties.Name" xml:space="preserve">
-    <value>Signaturkod 2</value>
-  </data>
-  <data name="ReasonBox.Header" xml:space="preserve">
-    <value>Anledning</value>
-  </data>
-  <data name="ReasonBox.AutomationProperties.Name" xml:space="preserve">
-    <value>Anledning</value>
-  </data>
-  <data name="SignButton.Content" xml:space="preserve">
-    <value>Signera</value>
-  </data>
-  <data name="SignButton.AutomationProperties.Name" xml:space="preserve">
-    <value>Signera</value>
-  </data>
-  <data name="VerifyButton.Content" xml:space="preserve">
-    <value>Verifiera</value>
-  </data>
-  <data name="VerifyButton.AutomationProperties.Name" xml:space="preserve">
-    <value>Verifiera</value>
-  </data>
-  <data name="DocumentSignTitle" xml:space="preserve">
-    <value>Signera</value>
-  </data>
   <data name="DocumentVerifyTitle" xml:space="preserve">
-    <value>Verifiera</value>
+    <value>Granska</value>
   </data>
   <data name="FileChooserNotOpened" xml:space="preserve">
     <value>Filväljaren kunde inte öppnas.</value>
@@ -309,27 +342,32 @@
   <data name="SignatureInvalid" xml:space="preserve">
     <value>Ogiltig</value>
   </data>
-  <data name="Pin2LengthRule" xml:space="preserve">
-    <value>Signaturkod 2 måste innehålla {0}–{1} siffror.</value>
-  </data>
-  <data name="ReasonTooLong" xml:space="preserve">
-    <value>Anledningen är för lång.</value>
-  </data>
-  <data name="SignedDocumentSummary" xml:space="preserve">
-    <value>{0}
-{1} byte, kvalificerad underskrift, lokal verifiering {2}</value>
-  </data>
-  <data name="DocumentSigned" xml:space="preserve">
-    <value>Signerat</value>
-  </data>
-  <data name="SignedDevelopmentBuild" xml:space="preserve">
-    <value>Signerat med en utvecklingsversion på en lägre nivå än en släppt version kräver</value>
-  </data>
   <data name="SignatureDidNotVerify" xml:space="preserve">
-    <value>{0}: signaturen kunde inte verifieras</value>
+    <value>{0}: underskriften kunde inte verifieras</value>
   </data>
-  <data name="ChooseFileFirst" xml:space="preserve">
-    <value>Välj en fil först.</value>
+  <data name="DocumentSignedDevelopment" xml:space="preserve">
+    <value>{0} undertecknad (utvecklingsversion)</value>
+  </data>
+  <data name="DocumentsSignedCountDevelopment" xml:space="preserve">
+    <value>{0} filer har undertecknats (utvecklingsversion)</value>
+  </data>
+  <data name="UnexpectedOperationError" xml:space="preserve">
+    <value>Åtgärden kunde inte slutföras.</value>
+  </data>
+  <data name="NoFilesDropped" xml:space="preserve">
+    <value>Släpp filer i stället för mappar.</value>
+  </data>
+  <data name="PinPromptSummarySingle" xml:space="preserve">
+    <value>{0} — {1} ({2})</value>
+  </data>
+  <data name="PinPromptSummaryBatch" xml:space="preserve">
+    <value>{0} — {1} filer ({2})</value>
+  </data>
+  <data name="ReaderSelectorBox.AutomationProperties.Name" xml:space="preserve">
+    <value>Kortläsare</value>
+  </data>
+  <data name="DocumentDropBox.AutomationProperties.Name" xml:space="preserve">
+    <value>Dokument</value>
   </data>
   <data name="CardServiceNotInstalled" xml:space="preserve">
     <value>Korttjänsten är inte installerad.</value>
@@ -363,17 +401,5 @@
   </data>
   <data name="AccessNumberWaitRing.AutomationProperties.Name" xml:space="preserve">
     <value>Åtkomstkoden kontrolleras</value>
-  </data>
-  <data name="NewPin1Field" xml:space="preserve">
-    <value>Ny grund PIN 1</value>
-  </data>
-  <data name="NewPin2Field" xml:space="preserve">
-    <value>Ny signaturkod 2</value>
-  </data>
-  <data name="RepeatPin1Field" xml:space="preserve">
-    <value>Grund PIN 1 igen</value>
-  </data>
-  <data name="RepeatPin2Field" xml:space="preserve">
-    <value>Signaturkod 2 igen</value>
   </data>
 </root>

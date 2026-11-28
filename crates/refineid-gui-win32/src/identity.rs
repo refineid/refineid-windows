@@ -2,6 +2,7 @@
 //! Identity screen backend: one-shot snapshot reads, rendered for display.
 //! Read-only; the photo path runs PACE with the operator-supplied CAN.
 use refineid_auth::PinStatus;
+use refineid_card_manager_core::card_pin::PIN2_CHANGE_NOTICE;
 use refineid_card_manager_core::service::{self, CardSnapshot};
 use refineid_emrtd::{CardFaceImage, EmrtdOps as _, ImageFormat};
 use refineid_pace::{Can, CanError, SmTransport, UnvalidatedCan, read_card_access, run_pace};
@@ -46,6 +47,70 @@ pub struct StateText {
     pub kind: StateKind,
 }
 
+/// User-visible attention state for the displayed card, aligned with the
+/// macOS / `WinUI` 3 single-window recovery and `EstEID` PIN 2 rules.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CardAttention {
+    /// Card is ready for normal use.
+    Ready,
+    /// `EstEID` 2025 initial Signature PIN 2 has not been changed yet.
+    ChangePin2BeforeSigning,
+    /// Basic PIN 1 is blocked or on its last attempt (1-try floor).
+    ResetPin1,
+    /// Signature PIN 2 is blocked or on its last attempt (1-try floor).
+    ResetPin2,
+    /// PUK is on its last attempt (1-try floor): other software must recover.
+    UseOtherSoftware,
+}
+
+impl CardAttention {
+    /// Derive the attention state for one inspected card snapshot.
+    #[must_use]
+    pub const fn from_snapshot(snapshot: &CardSnapshot) -> Self {
+        if is_on_last_try(snapshot.puk.as_ref()) {
+            Self::UseOtherSoftware
+        } else if is_pin_below_floor(snapshot.pin1.as_ref()) {
+            Self::ResetPin1
+        } else if is_pin_below_floor(snapshot.pin2.as_ref()) {
+            Self::ResetPin2
+        } else if snapshot.pin2_requires_change_before_signing() {
+            Self::ChangePin2BeforeSigning
+        } else {
+            Self::Ready
+        }
+    }
+
+    /// Single-line notice for status banners; empty when [`Self::Ready`].
+    #[must_use]
+    pub const fn notice(self) -> &'static str {
+        match self {
+            Self::Ready => "",
+            Self::ChangePin2BeforeSigning => PIN2_CHANGE_NOTICE,
+            Self::ResetPin1 => {
+                "RefineID does not use Basic PIN 1 on the last attempt. Reset Basic PIN 1 with the PUK, or use other software."
+            }
+            Self::ResetPin2 => {
+                "RefineID does not use Signature PIN 2 on the last attempt. Reset Signature PIN 2 with the PUK, or use other software."
+            }
+            Self::UseOtherSoftware => {
+                "Use other software to recover the card. RefineID does not use the last PUK attempt."
+            }
+        }
+    }
+}
+
+/// Whether a PIN counter is locked or at/below the 1-remaining retry floor.
+#[must_use]
+pub const fn is_pin_below_floor(status: Option<&PinStatus>) -> bool {
+    matches!(status, Some(PinStatus::Locked))
+        || matches!(status, Some(PinStatus::Remaining(retries)) if retries.get() <= 1)
+}
+
+/// Whether a credential is on its last remaining attempt (`1`).
+const fn is_on_last_try(status: Option<&PinStatus>) -> bool {
+    matches!(status, Some(PinStatus::Remaining(retries)) if retries.get() == 1)
+}
+
 /// Structured identity panel: one field per UI row.
 #[derive(Debug, Clone)]
 pub struct IdentityView {
@@ -65,6 +130,10 @@ pub struct IdentityView {
     pub pin2: StateText,
     /// PUK state.
     pub puk: StateText,
+    /// Whether `EstEID` 2025 initial PIN 2 still blocks document signing.
+    pub pin2_requires_change_before_signing: bool,
+    /// Recovery / attention state for the displayed card.
+    pub attention: CardAttention,
 }
 
 /// Read the structured identity panel for one reader.
@@ -86,6 +155,9 @@ pub fn format_view(view: &IdentityView) -> String {
     line(&mut out, "Basic PIN 1", &view.pin1.text);
     line(&mut out, "Signature PIN 2", &view.pin2.text);
     line(&mut out, "PUK", &view.puk.text);
+    if view.pin2_requires_change_before_signing {
+        line(&mut out, "Notice", PIN2_CHANGE_NOTICE);
+    }
     out
 }
 
@@ -94,13 +166,10 @@ fn view(snapshot: &CardSnapshot) -> IdentityView {
         reader: snapshot.reader.clone(),
         serial: snapshot.serial.as_str().to_owned(),
         holder: snapshot.person.clone(),
-        card: format!(
-            "{} {} v{}",
-            snapshot.model.vendor().as_dvv_label(),
-            snapshot.model.fineid_specification(),
-            snapshot.model.fineid_specification_version()
-        ),
-        activation: format!("{} digits", snapshot.activation_code_length),
+        card: snapshot.model_label(),
+        activation: snapshot
+            .activation_code_length
+            .map_or_else(|| String::from("not used"), |len| format!("{len} digits")),
         pin1: StateText {
             text: credential_label(snapshot.pin1.as_ref(), snapshot.pin1_changed),
             kind: pin_kind(snapshot.pin1.as_ref()),
@@ -113,6 +182,8 @@ fn view(snapshot: &CardSnapshot) -> IdentityView {
             text: puk_label(snapshot.puk.as_ref()),
             kind: puk_kind(snapshot.puk.as_ref()),
         },
+        pin2_requires_change_before_signing: snapshot.pin2_requires_change_before_signing(),
+        attention: CardAttention::from_snapshot(snapshot),
     }
 }
 

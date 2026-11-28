@@ -210,7 +210,6 @@ fn report_prepare_failure(failure: pin_scheme::PinPrepareFailure) -> DWORD {
             );
             SCARD_F_INTERNAL_ERROR
         }
-        pin_scheme::PinPrepareFailure::UnsupportedSlot => SCARD_E_UNSUPPORTED_FEATURE,
         pin_scheme::PinPrepareFailure::Session => SCARD_F_INTERNAL_ERROR,
     }
 }
@@ -299,6 +298,7 @@ fn manage_error_answer<TE>(error: &AuthError<TE>) -> DWORD {
     match error {
         AuthError::PinLength(_reason) => SCARD_E_INVALID_PARAMETER,
         AuthError::UnsupportedSlot { .. } => SCARD_E_UNSUPPORTED_FEATURE,
+        AuthError::Pin2ChangeRequired => SCARD_E_NO_ACCESS,
         AuthError::RetryFloor(refusal) => retry_floor_refusal_status(*refusal),
         AuthError::Transport(_) | AuthError::Outcome(_) | AuthError::Command(_) => {
             SCARD_F_INTERNAL_ERROR
@@ -1558,6 +1558,10 @@ fn map_verify_outcome<E: core::fmt::Debug>(
             reset_local_ctx_state(ctx);
             (SCARD_E_UNSUPPORTED_FEATURE, None)
         }
+        Err(AuthError::Pin2ChangeRequired) => {
+            reset_local_ctx_state(ctx);
+            (SCARD_E_NO_ACCESS, None)
+        }
         Err(error) => {
             if caller == VerifyCaller::AuthenticateEx {
                 refineid_dev_errors::report!(CardModule, "CardAuthenticateEx failed", error);
@@ -1582,6 +1586,10 @@ fn map_qualified_open_failure(
         QualifiedOpenFailure::Unlock(QualifiedUnlockError::UnsupportedScheme(_)) => {
             reset_local_ctx_state(ctx);
             (SCARD_E_UNSUPPORTED_FEATURE, None)
+        }
+        QualifiedOpenFailure::Unlock(QualifiedUnlockError::Pin2ChangeRequired) => {
+            reset_local_ctx_state(ctx);
+            (SCARD_E_NO_ACCESS, None)
         }
         QualifiedOpenFailure::Unlock(QualifiedUnlockError::Directory(error)) => {
             if caller == VerifyCaller::AuthenticateEx {

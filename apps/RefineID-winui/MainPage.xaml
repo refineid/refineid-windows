@@ -18,7 +18,6 @@
     x:Class="RefineID.MainPage"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-    xmlns:controls="using:CommunityToolkit.WinUI.Controls"
     xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
     xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
     NavigationCacheMode="Required"
@@ -33,12 +32,7 @@
             VerticalScrollBarVisibility="Auto"
             Visibility="Collapsed"
         >
-            <StackPanel
-                MaxWidth="920"
-                Padding="32,20,32,40"
-                HorizontalAlignment="Stretch"
-                Spacing="24"
-            >
+            <StackPanel Padding="20" HorizontalAlignment="Stretch" Spacing="10">
                 <InfoBar
                     x:Name="StatusInfoBar"
                     AutomationProperties.AutomationId="StatusInfoBar"
@@ -46,118 +40,347 @@
                     IsOpen="False"
                 />
 
-                <!--  Document  -->
-                <StackPanel Spacing="4">
-                    <TextBlock
-                        x:Uid="DocumentHeading"
-                        Margin="4,0,0,0"
-                        AutomationProperties.HeadingLevel="Level2"
-                        Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                        Style="{StaticResource BodyStrongTextBlockStyle}"
-                        Text="Document"
-                    />
-                    <controls:SettingsCard
-                        x:Name="VerifyCard"
-                        x:Uid="VerifyCard"
-                        AutomationProperties.AutomationId="VerifyCard"
-                        AutomationProperties.HelpText="Verify a signed document using the card"
-                        AutomationProperties.Name="Verify document"
-                        Click="Verify_Click"
-                        Header="Verify"
-                        IsClickEnabled="True"
+                <!--  Top status / identity row matching macOS StatusView:
+                      45px rounded bordered identity or status box + 4px gap +
+                      rounded PIN Codes / Remote Access button box.  -->
+                <Grid MinHeight="45" ColumnSpacing="4">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+
+                    <Border
+                        x:Name="IdentityBox"
+                        MinHeight="45"
+                        Padding="10,6"
+                        AutomationProperties.AutomationId="IdentityBox"
+                        Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                        BorderBrush="{ThemeResource ControlStrokeColorDefaultBrush}"
+                        BorderThickness="1"
+                        CornerRadius="10"
                     >
-                        <controls:SettingsCard.HeaderIcon>
-                            <FontIcon Glyph="&#xE73E;" />
-                        </controls:SettingsCard.HeaderIcon>
-                    </controls:SettingsCard>
-                    <controls:SettingsCard
-                        x:Name="SignCard"
-                        x:Uid="SignCard"
-                        AutomationProperties.AutomationId="SignCard"
-                        AutomationProperties.HelpText="Sign a document with the card"
-                        AutomationProperties.Name="Sign document"
-                        Click="Sign_Click"
-                        Header="Sign"
-                        IsClickEnabled="True"
-                        Visibility="Collapsed"
-                    >
-                        <controls:SettingsCard.HeaderIcon>
-                            <FontIcon Glyph="&#xE70F;" />
-                        </controls:SettingsCard.HeaderIcon>
-                    </controls:SettingsCard>
-                </StackPanel>
-                <!--  Identity  -->
-                <StackPanel Spacing="4">
-                    <TextBlock
-                        x:Uid="IdentityHeading"
-                        Margin="4,0,0,0"
-                        AutomationProperties.HeadingLevel="Level2"
-                        Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                        Style="{StaticResource BodyStrongTextBlockStyle}"
-                        Text="Identity"
-                    />
-                    <!--  The row is headed by the holder's name, as on the
-                          other platforms. Without a holder its header is
-                          the way to get one, and the row connects the
-                          remote reader when clicked.  -->
-                    <controls:SettingsCard
-                        x:Name="PersonCard"
-                        x:Uid="PersonCard"
-                        AutomationProperties.AutomationId="PersonCard"
-                        AutomationProperties.Name="Card holder identity"
-                        IsClickEnabled="False"
-                    >
-                        <controls:SettingsCard.HeaderIcon>
-                            <FontIcon x:Name="PersonIcon" Glyph="&#xE77B;" />
-                        </controls:SettingsCard.HeaderIcon>
-                        <StackPanel
-                            HorizontalAlignment="Right"
-                            Orientation="Horizontal"
-                            Spacing="8"
-                        >
-                            <!--  Forgetting is one visible action on the
-                                   row while a pairing exists, and the click
-                                   forgets at once.  -->
-                            <Button
-                                x:Name="ForgetIdentityButton"
-                                x:Uid="ForgetIdentityButton"
-                                VerticalAlignment="Center"
-                                AutomationProperties.AutomationId="ForgetIdentityButton"
-                                AutomationProperties.Name="Forget"
-                                Click="ForgetIdentity_Click"
-                                ToolTipService.ToolTip="Forget"
+                        <Grid>
+                            <!--  Normal identity content  -->
+                            <Grid x:Name="IdentityContentGrid" ColumnSpacing="8">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+
+                                <FontIcon
+                                    x:Name="IdentityIcon"
+                                    VerticalAlignment="Center"
+                                    FontSize="16"
+                                    Glyph="&#xE77B;"
+                                />
+
+                                <Button
+                                    x:Name="IdentityActionButton"
+                                    Grid.Column="1"
+                                    Padding="0"
+                                    HorizontalAlignment="Stretch"
+                                    HorizontalContentAlignment="Left"
+                                    VerticalAlignment="Center"
+                                    AutomationProperties.AutomationId="PersonCard"
+                                    Background="Transparent"
+                                    BorderThickness="0"
+                                    Click="IdentityAction_Click"
+                                    IsEnabled="False"
+                                >
+                                    <TextBlock
+                                        x:Name="IdentityText"
+                                        TextTrimming="CharacterEllipsis"
+                                        TextWrapping="WrapWholeWords"
+                                    />
+                                </Button>
+
+                                <StackPanel
+                                    Grid.Column="2"
+                                    VerticalAlignment="Center"
+                                    Orientation="Horizontal"
+                                    Spacing="4"
+                                >
+                                    <ComboBox
+                                        x:Name="ReaderSelectorBox"
+                                        x:Uid="ReaderSelectorBox"
+                                        MaxWidth="160"
+                                        AutomationProperties.AutomationId="MainReaderComboBox"
+                                        AutomationProperties.Name="Card reader"
+                                        SelectionChanged="ReaderSelectorBox_SelectionChanged"
+                                        Visibility="Collapsed"
+                                    />
+                                    <Button
+                                        x:Name="ForgetIdentityButton"
+                                        x:Uid="ForgetIdentityButton"
+                                        Padding="6"
+                                        VerticalAlignment="Center"
+                                        AutomationProperties.AutomationId="ForgetIdentityButton"
+                                        AutomationProperties.Name="Forget"
+                                        Background="Transparent"
+                                        BorderThickness="0"
+                                        Click="ForgetIdentity_Click"
+                                        ToolTipService.ToolTip="Forget"
+                                        Visibility="Collapsed"
+                                    >
+                                        <FontIcon FontSize="14" Glyph="&#xF69B;" />
+                                    </Button>
+                                </StackPanel>
+                            </Grid>
+
+                            <!--  Transient signing/verifying progress, error + OK, or saved outcome  -->
+                            <Grid
+                                x:Name="StatusMessageGrid"
+                                ColumnSpacing="8"
                                 Visibility="Collapsed"
                             >
-                                <!--  Segoe Fluent Icons UserRemove  -->
-                                <FontIcon Glyph="&#xF69B;" />
-                            </Button>
-                        </StackPanel>
-                    </controls:SettingsCard>
-                </StackPanel>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
 
-                <!--  PINs of the card in a local reader: change, reset,
-                      activation and NFC access. The phone manages its own
-                      card, so the entry exists only while a reader is
-                      connected.  -->
-                <controls:SettingsCard
-                    x:Name="PinsCard"
-                    x:Uid="PinsCard"
-                    AutomationProperties.AutomationId="PinsCard"
-                    AutomationProperties.HelpText="Change or reset the PINs of the card in the reader"
-                    AutomationProperties.Name="PINs"
-                    Click="Pins_Click"
-                    Header="PINs"
-                    IsClickEnabled="True"
+                                <ProgressRing
+                                    x:Name="StatusSpinner"
+                                    Width="16"
+                                    Height="16"
+                                    VerticalAlignment="Center"
+                                    IsActive="False"
+                                    Visibility="Collapsed"
+                                />
+                                <FontIcon
+                                    x:Name="StatusOutcomeIcon"
+                                    VerticalAlignment="Center"
+                                    FontSize="16"
+                                    Glyph="&#xE73E;"
+                                    Visibility="Collapsed"
+                                />
+                                <TextBlock
+                                    x:Name="StatusMessageText"
+                                    Grid.Column="1"
+                                    VerticalAlignment="Center"
+                                    AutomationProperties.AutomationId="StatusMessageText"
+                                    TextWrapping="WrapWholeWords"
+                                />
+                                <Button
+                                    x:Name="StatusOkButton"
+                                    x:Uid="StatusOkButton"
+                                    Grid.Column="2"
+                                    VerticalAlignment="Center"
+                                    AutomationProperties.AutomationId="StatusOkButton"
+                                    Click="StatusOkButton_Click"
+                                    Content="OK"
+                                    Visibility="Collapsed"
+                                />
+                            </Grid>
+                        </Grid>
+                    </Border>
+
+                    <!--  Right-side PIN Codes box (local card) or Remote Access box (no local card)  -->
+                    <Button
+                        x:Name="PinCodesButton"
+                        x:Uid="PinCodesButton"
+                        Grid.Column="1"
+                        MinWidth="45"
+                        MinHeight="45"
+                        Padding="12,0"
+                        AutomationProperties.AutomationId="PinsCard"
+                        AutomationProperties.Name="PIN Codes"
+                        Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                        BorderBrush="{ThemeResource ControlStrokeColorDefaultBrush}"
+                        BorderThickness="1"
+                        Click="Pins_Click"
+                        CornerRadius="10"
+                        ToolTipService.ToolTip="PIN Codes"
+                        Visibility="Collapsed"
+                    >
+                        <FontIcon x:Name="PinCodesIcon" FontSize="18" Glyph="&#xE8D7;" />
+                    </Button>
+
+                    <Button
+                        x:Name="RemoteAccessButton"
+                        x:Uid="RemoteAccessButton"
+                        Grid.Column="1"
+                        MinWidth="45"
+                        MinHeight="45"
+                        Padding="12,0"
+                        AutomationProperties.AutomationId="RemoteAccessButton"
+                        AutomationProperties.Name="Remote Access"
+                        Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                        BorderBrush="{ThemeResource ControlStrokeColorDefaultBrush}"
+                        BorderThickness="1"
+                        Click="RemoteAccess_Click"
+                        CornerRadius="10"
+                        ToolTipService.ToolTip="Remote Access"
+                        Visibility="Collapsed"
+                    >
+                        <FontIcon FontSize="18" Glyph="&#xE8EA;" />
+                    </Button>
+                </Grid>
+
+                <!--  EstEID 2025 initial PIN 2 change notice matching macOS StatusView+Form  -->
+                <Border
+                    x:Name="Pin2NoticeBox"
+                    MinHeight="56"
+                    Padding="10"
+                    AutomationProperties.AutomationId="Pin2ChangeRequiredNotice"
+                    Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                    BorderBrush="{ThemeResource ControlStrokeColorDefaultBrush}"
+                    BorderThickness="1"
+                    CornerRadius="10"
                     Visibility="Collapsed"
                 >
-                    <controls:SettingsCard.HeaderIcon>
-                        <FontIcon Glyph="&#xE8D7;" />
-                    </controls:SettingsCard.HeaderIcon>
-                </controls:SettingsCard>
+                    <TextBlock
+                        x:Name="Pin2NoticeText"
+                        x:Uid="Pin2ChangeRequiredNotice"
+                        HorizontalAlignment="Center"
+                        VerticalAlignment="Center"
+                        Foreground="{ThemeResource SystemFillColorCautionBrush}"
+                        Text="Change PIN 2 so you can sign documents."
+                        TextAlignment="Center"
+                        TextWrapping="WrapWholeWords"
+                    />
+                </Border>
+
+                <!--  Document drop area and queued pile matching macOS StatusDocumentSection  -->
+                <Border
+                    x:Name="DocumentDropBox"
+                    x:Uid="DocumentDropBox"
+                    Padding="10"
+                    AllowDrop="True"
+                    AutomationProperties.AutomationId="DocumentDropArea"
+                    AutomationProperties.Name="Documents"
+                    Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                    BorderBrush="{ThemeResource ControlStrokeColorDefaultBrush}"
+                    BorderThickness="1"
+                    CornerRadius="10"
+                    DragLeave="DocumentDropBox_DragLeave"
+                    DragOver="DocumentDropBox_DragOver"
+                    Drop="DocumentDropBox_Drop"
+                >
+                    <Grid>
+                        <!--  Empty invitation  -->
+                        <StackPanel
+                            x:Name="DropInvitationPanel"
+                            MinHeight="96"
+                            HorizontalAlignment="Center"
+                            VerticalAlignment="Center"
+                            Spacing="8"
+                        >
+                            <TextBlock
+                                x:Name="DropInvitationText"
+                                HorizontalAlignment="Center"
+                                Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                TextAlignment="Center"
+                                TextWrapping="WrapWholeWords"
+                            />
+                            <Button
+                                x:Name="ChooseDocumentsButton"
+                                x:Uid="ChooseDocumentsButton"
+                                HorizontalAlignment="Center"
+                                AutomationProperties.AutomationId="ChooseDocumentsButton"
+                                Click="ChooseDocuments_Click"
+                                Content="Choose…"
+                            />
+                        </StackPanel>
+
+                        <!--  Queued document pile  -->
+                        <StackPanel x:Name="DocumentPilePanel" Spacing="8" Visibility="Collapsed">
+                            <ScrollViewer MaxHeight="180" VerticalScrollBarVisibility="Auto">
+                                <StackPanel x:Name="DocumentPileList" Spacing="4" />
+                            </ScrollViewer>
+                            <Border
+                                Height="1"
+                                Background="{ThemeResource DividerStrokeColorDefaultBrush}"
+                            />
+                            <Grid>
+                                <StackPanel
+                                    HorizontalAlignment="Right"
+                                    Orientation="Horizontal"
+                                    Spacing="8"
+                                >
+                                    <Button
+                                        x:Name="AddDocumentsButton"
+                                        x:Uid="AddDocumentsButton"
+                                        AutomationProperties.AutomationId="AddDocumentsButton"
+                                        Click="ChooseDocuments_Click"
+                                        Content="Add…"
+                                    />
+                                    <Button
+                                        x:Name="ClearDocumentsButton"
+                                        x:Uid="ClearDocumentsButton"
+                                        AutomationProperties.AutomationId="ClearDocumentsButton"
+                                        Click="ClearDocuments_Click"
+                                        Content="Clear"
+                                    />
+                                </StackPanel>
+                            </Grid>
+                        </StackPanel>
+                    </Grid>
+                </Border>
+
+                <!--  Format selector: shown only while signing is offered and every queued file is a PDF  -->
+                <Border
+                    x:Name="FormatPanel"
+                    Padding="10,6"
+                    Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                    BorderBrush="{ThemeResource ControlStrokeColorDefaultBrush}"
+                    BorderThickness="1"
+                    CornerRadius="10"
+                    Visibility="Collapsed"
+                >
+                    <StackPanel HorizontalAlignment="Center" Orientation="Horizontal" Spacing="16">
+                        <RadioButton
+                            x:Name="FormatPdfRadio"
+                            x:Uid="FormatPdfRadio"
+                            MinWidth="0"
+                            AutomationProperties.AutomationId="FormatPdfRadio"
+                            Checked="FormatRadio_Checked"
+                            Content="PDF"
+                            GroupName="SignatureFormatGroup"
+                            IsChecked="True"
+                        />
+                        <RadioButton
+                            x:Name="FormatAsicERadio"
+                            x:Uid="FormatAsicERadio"
+                            MinWidth="0"
+                            AutomationProperties.AutomationId="FormatAsicERadio"
+                            Checked="FormatRadio_Checked"
+                            Content="ASiC-E"
+                            GroupName="SignatureFormatGroup"
+                        />
+                    </StackPanel>
+                </Border>
+
+                <!--  Centered action bar matching macOS StatusActionBar  -->
+                <StackPanel
+                    x:Name="ActionBar"
+                    Margin="0,4,0,0"
+                    HorizontalAlignment="Center"
+                    Orientation="Horizontal"
+                    Spacing="10"
+                    Visibility="Collapsed"
+                >
+                    <Button
+                        x:Name="VerifyActionButton"
+                        x:Uid="VerifyActionButton"
+                        AutomationProperties.AutomationId="VerifyCard"
+                        Click="VerifyDocuments_Click"
+                        Content="Verify…"
+                    />
+                    <Button
+                        x:Name="SignActionButton"
+                        x:Uid="SignActionButton"
+                        AutomationProperties.AutomationId="SignCard"
+                        Click="SignDocuments_Click"
+                        Content="Sign…"
+                        Style="{StaticResource AccentButtonStyle}"
+                    />
+                </StackPanel>
 
                 <TextBlock
                     x:Name="DiagnosticsText"
-                    Margin="4,8,0,0"
+                    Margin="0,6,0,0"
                     HorizontalAlignment="Center"
                     AutomationProperties.AutomationId="DiagnosticsText"
                     Foreground="{ThemeResource TextFillColorTertiaryBrush}"

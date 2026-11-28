@@ -37,19 +37,20 @@ use refineid_auth::{
     PinReferenceScheme, PinStatus, Puk, UnvalidatedSecret,
 };
 use refineid_card_manager_core::card_pin::{
-    ActivateOptions, ActivatePreflightOutcome, ActivationEvidence, ActivationInput,
-    ChangePinCredentials, ChangePinOptions, PinActivation, PinManageSlot, UnblockPinOptions,
-    UnblockPinTarget,
+    ActivateOptions, ActivatePreflightOutcome, ActivationEvidence, ActivationInput, CardPinError,
+    ChangePinCredentials, ChangePinOptions, PIN2_CHANGE_NOTICE, PinActivation, PinManageSlot,
+    UnblockPinOptions, UnblockPinTarget,
 };
 use refineid_card_manager_core::service::{self, CardSnapshot, ContactlessSnapshot};
 use refineid_doc_sign::document::Format;
 use refineid_doc_sign::pades::StampLanguage;
+use refineid_doc_sign::service::reader::ReaderSignError;
 use refineid_doc_sign::service::{LocalVerifyOutcome, SignReport};
 use refineid_pace::{CAN_DIGITS, Can, UnvalidatedCan};
 use refineid_pkcs15::TokenSerial;
 use refineid_windows_credential_store::{read_can, save_can};
 use refineid_windows_doc_sign::phone::{SigningSource, card_in_a_reader, current_source};
-use refineid_windows_doc_sign::sign::{DocumentSignRequest, sign};
+use refineid_windows_doc_sign::sign::{DocumentSignError, DocumentSignRequest, sign};
 use refineid_windows_doc_sign::verify::{DocumentVerdict, VerifiedDocument, render, verify_file};
 use refineid_windows_driver_probe::{self, LocalCardSupport};
 use serde::Serialize;
@@ -66,6 +67,7 @@ const MAX_READER_NAME_BYTES: usize = 1_024;
 const MAX_SERIAL_BYTES: usize = 256;
 const MAX_SECRET_BYTES: usize = PIN_MAX_LENGTH;
 const MAX_PATH_BYTES: usize = 4_096;
+const MAX_PATHS_JSON_BYTES: usize = 262_144;
 const MAX_REASON_BYTES: usize = 256;
 const PIN1_SLOT: u8 = 1;
 const PIN2_SLOT: u8 = 2;
@@ -107,19 +109,34 @@ struct ReaderList {
 }
 
 #[derive(Serialize)]
+struct CardKindFlagsDto {
+    organization_card: bool,
+    estonian_card: bool,
+}
+
+#[derive(Serialize)]
+struct PinRequirementFlagsDto {
+    pin1_awaits_activation: bool,
+    pin2_awaits_activation: bool,
+    pin2_requires_change_before_signing: bool,
+}
+
+#[derive(Serialize)]
 struct CardSnapshotDto {
     reader: String,
     serial: String,
     person: String,
     model: String,
-    organization_card: bool,
-    activation_code_length: usize,
+    #[serde(flatten)]
+    card_kind: CardKindFlagsDto,
+    retry_limit: u8,
+    activation_code_length: Option<usize>,
     pin1_lengths: Option<LengthRangeDto>,
     pin2_lengths: Option<LengthRangeDto>,
     puk_lengths: Option<LengthRangeDto>,
     activation_state: &'static str,
-    pin1_awaits_activation: bool,
-    pin2_awaits_activation: bool,
+    #[serde(flatten)]
+    pin_requirements: PinRequirementFlagsDto,
     pin1: Option<CredentialStatusDto>,
     pin2: Option<CredentialStatusDto>,
     puk: Option<CredentialStatusDto>,
@@ -172,25 +189,29 @@ struct MutationResult {
 
 impl From<CardSnapshot> for CardSnapshotDto {
     fn from(snapshot: CardSnapshot) -> Self {
-        let model = format!(
-            "{} {} v{}",
-            snapshot.model.vendor().as_dvv_label(),
-            snapshot.model.fineid_specification(),
-            snapshot.model.fineid_specification_version()
-        );
+        let model = snapshot.model_label();
+        let pin2_requires_change_before_signing = snapshot.pin2_requires_change_before_signing();
+        let retry_limit = snapshot.numbering.pin_retry_limit();
         Self {
             reader: snapshot.reader,
             serial: snapshot.serial.as_str().to_owned(),
             person: snapshot.person,
             model,
-            organization_card: snapshot.numbering == PinReferenceScheme::Organizational,
+            card_kind: CardKindFlagsDto {
+                organization_card: snapshot.numbering == PinReferenceScheme::Organizational,
+                estonian_card: snapshot.numbering == PinReferenceScheme::Estonian,
+            },
+            retry_limit,
             activation_code_length: snapshot.activation_code_length,
             pin1_lengths: snapshot.lengths.pin1().accepted().map(LengthRangeDto::from),
             pin2_lengths: snapshot.lengths.pin2().accepted().map(LengthRangeDto::from),
             puk_lengths: snapshot.lengths.puk().accepted().map(LengthRangeDto::from),
             activation_state: activation_state_label(snapshot.activation),
-            pin1_awaits_activation: snapshot.pin1_activation == PinActivation::AwaitsActivation,
-            pin2_awaits_activation: snapshot.pin2_activation == PinActivation::AwaitsActivation,
+            pin_requirements: PinRequirementFlagsDto {
+                pin1_awaits_activation: snapshot.pin1_activation == PinActivation::AwaitsActivation,
+                pin2_awaits_activation: snapshot.pin2_activation == PinActivation::AwaitsActivation,
+                pin2_requires_change_before_signing,
+            },
             pin1: snapshot.pin1.map(CredentialStatusDto::from_pin_status),
             pin2: snapshot.pin2.map(CredentialStatusDto::from_pin_status),
             puk: snapshot.puk.map(CredentialStatusDto::from_puk_status),
@@ -213,30 +234,46 @@ impl From<ContactlessSnapshot> for ContactlessSnapshotDto {
     }
 }
 
-/// A card read over contactless carries no model label, no PIN-changed
-/// flags and no read of its PIN lengths, so the FINEID bounds stand for
-/// them; the rest reads as a contact card's snapshot.
+/// A card read over contactless carries no ATR model label and no read of
+/// its PIN lengths, so the scheme bounds stand for them; `EstEID` 2025 still
+/// reports its `DF 2F` PIN 2 changed flag and PUK status inside PACE.
 impl From<ContactlessSnapshot> for CardSnapshotDto {
     fn from(snapshot: ContactlessSnapshot) -> Self {
-        let lengths = CardPinLengths::not_listed(PinReferenceScheme::Citizen);
+        let lengths = CardPinLengths::not_listed(snapshot.numbering);
+        let pin2_requires_change_before_signing = snapshot.pin2_requires_change_before_signing();
+        let retry_limit = snapshot.numbering.pin_retry_limit();
+        let model = match snapshot.numbering {
+            PinReferenceScheme::Estonian => "EstEID 2025 contactless".to_owned(),
+            PinReferenceScheme::Organizational => "FINEID organization contactless".to_owned(),
+            PinReferenceScheme::Citizen => "FINEID contactless".to_owned(),
+        };
         Self {
             reader: snapshot.reader.clone(),
             serial: snapshot.serial.as_str().to_owned(),
             person: snapshot.person.clone(),
-            model: "FINEID contactless".to_owned(),
-            organization_card: false,
+            model,
+            card_kind: CardKindFlagsDto {
+                organization_card: snapshot.numbering == PinReferenceScheme::Organizational,
+                estonian_card: snapshot.numbering == PinReferenceScheme::Estonian,
+            },
+            retry_limit,
             activation_code_length: snapshot.activation_code_length(),
             pin1_lengths: lengths.pin1().accepted().map(LengthRangeDto::from),
             pin2_lengths: lengths.pin2().accepted().map(LengthRangeDto::from),
             puk_lengths: lengths.puk().accepted().map(LengthRangeDto::from),
             activation_state: activation_state_label(snapshot.activation()),
-            pin1_awaits_activation: snapshot.pin1_activation() == PinActivation::AwaitsActivation,
-            pin2_awaits_activation: snapshot.pin2_activation() == PinActivation::AwaitsActivation,
+            pin_requirements: PinRequirementFlagsDto {
+                pin1_awaits_activation: snapshot.pin1_activation()
+                    == PinActivation::AwaitsActivation,
+                pin2_awaits_activation: snapshot.pin2_activation()
+                    == PinActivation::AwaitsActivation,
+                pin2_requires_change_before_signing,
+            },
             pin1: snapshot.pin1.map(CredentialStatusDto::from_pin_status),
             pin2: snapshot.pin2.map(CredentialStatusDto::from_pin_status),
             puk: snapshot.puk.map(CredentialStatusDto::from_puk_status),
             pin1_changed: None,
-            pin2_changed: None,
+            pin2_changed: snapshot.pin2_changed,
         }
     }
 }
@@ -486,33 +523,210 @@ pub unsafe extern "C" fn refineid_settings_sign_document(
             Some(unsafe { copy_utf8(reason, reason_length, MAX_REASON_BYTES, "reason") }?)
         };
         let input = PathBuf::from(path);
-        if format == Format::Pades && !is_pdf(&input) {
+        // SAFETY: `pin` pointer validity is part of this function's safety contract.
+        unsafe {
+            sign_documents_inner(
+                vec![input],
+                format,
+                language,
+                pin,
+                pin_length,
+                reason,
+                None,
+                None,
+            )
+        }
+    })
+}
+
+/// Sign one or more documents with the card's qualified signature key,
+/// optionally binding the signing transaction to a specific reader and
+/// displayed card serial.
+///
+/// `paths_json` is a UTF-8 JSON array of one or more file paths. For
+/// `FORMAT_PADES`, exactly one `.pdf` path is required; for `FORMAT_ASICE`,
+/// all paths are packaged into one `ASiC-E` container.
+///
+/// # Safety
+///
+/// Every non-zero-length buffer pointer must address its accompanying number
+/// of readable bytes for the duration of the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn refineid_settings_sign_documents(
+    paths_json: *const u8,
+    paths_json_length: usize,
+    format: u8,
+    language: u16,
+    pin: *const u8,
+    pin_length: usize,
+    reason: *const u8,
+    reason_length: usize,
+    reader: *const u8,
+    reader_length: usize,
+    expected_serial: *const u8,
+    expected_serial_length: usize,
+) -> *mut c_char {
+    reply_json(|| {
+        // SAFETY: Every pointer is validated and copied before use.
+        let raw_paths =
+            unsafe { copy_utf8(paths_json, paths_json_length, MAX_PATHS_JSON_BYTES, "paths") }?;
+        let path_strings: Vec<String> = serde_json::from_str(&raw_paths).map_err(|_| {
+            ApiFailure::new("invalid_paths", "Document paths must be a JSON array.")
+        })?;
+        if path_strings.is_empty() {
             return Err(ApiFailure::new(
-                "not_pdf",
-                "A PDF signature needs a .pdf file; other files go into a container.",
+                "empty_input",
+                "Choose at least one file first.",
             ));
         }
-        let source = current_source();
-        // With no PIN the reader path reports the missing card before it
-        // would ask for one.
-        let pin = match source {
-            SigningSource::Reader if pin_length > 0 => {
-                // SAFETY: The secret is copied into the signing service's
-                // zeroizing PinBytes type.
-                Some(unsafe { copy_signing_pin(pin, pin_length) }?)
+        let mut paths = Vec::with_capacity(path_strings.len());
+        for entry in path_strings {
+            if entry.is_empty() || entry.len() > MAX_PATH_BYTES {
+                return Err(ApiFailure::new(
+                    "invalid_paths",
+                    "Document path length is outside the accepted bound.",
+                ));
             }
-            SigningSource::Reader | SigningSource::Phone(_) => None,
+            paths.push(PathBuf::from(entry));
+        }
+        let format = parse_format(format)?;
+        let reason = if reason_length == 0 {
+            None
+        } else {
+            // SAFETY: Validated inside copy_utf8.
+            Some(unsafe { copy_utf8(reason, reason_length, MAX_REASON_BYTES, "reason") }?)
         };
-        let request = DocumentSignRequest {
-            input,
-            format,
-            reason,
-            stamp_language: StampLanguage::for_windows_language(language),
+        let reader_filter = if reader_length == 0 {
+            None
+        } else {
+            // SAFETY: Validated inside copy_utf8.
+            Some(unsafe { copy_utf8(reader, reader_length, MAX_READER_NAME_BYTES, "reader") }?)
         };
-        sign(source, request, pin)
-            .map(DocumentSignJson::from)
-            .map_err(|error| ApiFailure::new("sign_failed", error.to_string()))
+        let expected_serial = if expected_serial_length == 0 {
+            None
+        } else {
+            // SAFETY: Validated inside copy_utf8.
+            Some(TokenSerial::new(unsafe {
+                copy_utf8(
+                    expected_serial,
+                    expected_serial_length,
+                    MAX_SERIAL_BYTES,
+                    "card serial",
+                )
+            }?))
+        };
+        // SAFETY: `pin` pointer validity is part of this function's safety contract.
+        unsafe {
+            sign_documents_inner(
+                paths,
+                format,
+                language,
+                pin,
+                pin_length,
+                reason,
+                reader_filter,
+                expected_serial,
+            )
+        }
     })
+}
+
+/// Shared implementation for single- and multi-document signing exports.
+///
+/// # Safety
+///
+/// When `pin_length > 0`, `pin` must point to `pin_length` readable bytes.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "internal FFI helper mirrors the narrow C ABI parameters directly"
+)]
+unsafe fn sign_documents_inner(
+    mut paths: Vec<PathBuf>,
+    format: Format,
+    language: u16,
+    pin: *const u8,
+    pin_length: usize,
+    reason: Option<String>,
+    reader_filter: Option<String>,
+    expected_serial: Option<TokenSerial>,
+) -> Result<DocumentSignJson, ApiFailure> {
+    if paths.is_empty() {
+        return Err(ApiFailure::new(
+            "empty_input",
+            "Choose at least one file first.",
+        ));
+    }
+    if format == Format::Pades && (paths.len() > 1 || !is_pdf(&paths[0])) {
+        return Err(ApiFailure::new(
+            "not_pdf",
+            "A PDF signature needs a .pdf file; other files go into a container.",
+        ));
+    }
+    let source = if reader_filter.is_some() || expected_serial.is_some() {
+        SigningSource::Reader
+    } else {
+        current_source()
+    };
+    let pin = match source {
+        SigningSource::Reader if pin_length > 0 => {
+            // SAFETY: The secret is copied into the signing service's
+            // zeroizing PinBytes type.
+            Some(unsafe { copy_signing_pin(pin, pin_length) }?)
+        }
+        SigningSource::Reader | SigningSource::Phone(_) => None,
+    };
+    let can = match source {
+        SigningSource::Reader => {
+            let filter = reader_filter.clone().map(service::reader_filter);
+            service::contactless_lookup_atr(filter.as_ref())
+                .ok()
+                .flatten()
+                .and_then(|atr| read_can(&atr).ok().flatten())
+        }
+        SigningSource::Phone(_) => None,
+    };
+    let input = paths.remove(0);
+    let request = DocumentSignRequest {
+        input,
+        additional_inputs: paths,
+        format,
+        reason,
+        stamp_language: StampLanguage::for_windows_language(language),
+        reader_filter,
+        can,
+        expected_serial,
+    };
+    sign(source, request, pin)
+        .map(DocumentSignJson::from)
+        .map_err(|error| sign_error_to_api_failure(&error))
+}
+
+fn card_pin_error_to_api_failure(fallback_code: &'static str, error: &CardPinError) -> ApiFailure {
+    match error {
+        CardPinError::Pin2ChangeRequired => {
+            ApiFailure::new("pin2_change_required", PIN2_CHANGE_NOTICE)
+        }
+        _ => ApiFailure::new(fallback_code, error.to_string()),
+    }
+}
+
+fn sign_error_to_api_failure(error: &DocumentSignError) -> ApiFailure {
+    match error {
+        DocumentSignError::Reader(ReaderSignError::Pin2ChangeRequired) => {
+            ApiFailure::new("pin2_change_required", PIN2_CHANGE_NOTICE)
+        }
+        DocumentSignError::Reader(ReaderSignError::DisplayedCard(_)) => {
+            ApiFailure::new("card_changed", error.to_string())
+        }
+        DocumentSignError::Reader(ReaderSignError::NeedCan) => ApiFailure::new(
+            "access_number_required",
+            "The card on the contactless reader needs its access number once.",
+        ),
+        DocumentSignError::LocalBindingOnPhone => {
+            ApiFailure::new("invalid_args", error.to_string())
+        }
+        _ => ApiFailure::new("sign_failed", error.to_string()),
+    }
 }
 
 /// The document format a wire value names.
@@ -581,12 +795,10 @@ fn inspect_over_contactless(
         Ok(Some(can)) => service::inspect_contactless(Some(filter), &can)
             .map(CardSnapshotDto::from)
             .map_err(|error| match error {
-                refineid_card_manager_core::card_pin::CardPinError::AccessNumberRejected(_) => {
-                    ApiFailure::new(
-                        "access_number_required",
-                        "The stored access number does not open this card; enter the card's own.",
-                    )
-                }
+                CardPinError::AccessNumberRejected(_) => ApiFailure::new(
+                    "access_number_required",
+                    "The stored access number does not open this card; enter the card's own.",
+                ),
                 other => ApiFailure::new("card_inspection_failed", other.to_string()),
             }),
         Ok(None) => Err(ApiFailure::new(
@@ -730,7 +942,7 @@ pub unsafe extern "C" fn refineid_settings_change_pin(
                 reader_filter: Some(reader),
             },
         )
-        .map_err(|error| ApiFailure::new("change_pin_failed", error.to_string()))?;
+        .map_err(|error| card_pin_error_to_api_failure("change_pin_failed", &error))?;
         Ok(change_result(report.outcome, report.slot))
     })
 }
@@ -799,7 +1011,7 @@ pub unsafe extern "C" fn refineid_settings_unblock_pin(
                 reader_filter: Some(reader),
             },
         )
-        .map_err(|error| ApiFailure::new("unblock_pin_failed", error.to_string()))?;
+        .map_err(|error| card_pin_error_to_api_failure("unblock_pin_failed", &error))?;
         Ok(unblock_result(report.outcome, report.slot))
     })
 }
