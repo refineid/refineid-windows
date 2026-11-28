@@ -100,9 +100,12 @@ internal sealed partial class MainPage : Page
         this.dispatcher = DispatcherQueue.GetForCurrentThread();
         this.cardPollTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
         this.cardPollTimer.Tick += (s, e) => this.CheckLocalCard();
-        this.DiagnosticsText.Text = DiagnosticsLabel();
 #if DEBUG
-        this.DiagnosticsText.Tapped += (sender, args) => DevErrorWindow.ShowWindow();
+        // Development builds show the build version in the window title bar, so
+        // the bottom caption stays hidden to avoid duplicating it on the main screen.
+        this.DiagnosticsText.Visibility = Visibility.Collapsed;
+#else
+        this.DiagnosticsText.Text = DiagnosticsLabel();
 #endif
         this.Loaded += this.OnLoaded;
         this.Unloaded += this.OnUnloaded;
@@ -190,8 +193,28 @@ internal sealed partial class MainPage : Page
         }
     }
 
-    private void Pins_Click(object sender, RoutedEventArgs args) =>
-        this.OpenCardPage(this.localCard, initialTask: null);
+    [SuppressMessage(
+        "Design",
+        "CA1031:Do not catch general exception types",
+        Justification = "An exception leaving an async void click handler terminates the process; errors are surfaced in the status bar."
+    )]
+    private async void Pins_Click(object sender, RoutedEventArgs args)
+    {
+        try
+        {
+            if (this.localCard is null && this.contactlessReaderWithoutCan is string reader)
+            {
+                await this.PromptAccessNumberAsync(reader).ConfigureAwait(true);
+                return;
+            }
+
+            this.OpenCardPage(this.localCard, initialTask: null);
+        }
+        catch (Exception error)
+        {
+            this.ReportUnexpectedFailure("PIN codes click failed", error);
+        }
+    }
 
     [SuppressMessage(
         "Design",
@@ -210,21 +233,18 @@ internal sealed partial class MainPage : Page
         }
     }
 
-    private void OpenCardPage(
-        LocalCardSnapshot? snapshot,
-        PinCodeTask? initialTask,
-        string? readerOverride = null
-    )
+    private void OpenCardPage(LocalCardSnapshot? snapshot, PinCodeTask? initialTask)
     {
         CardPageNavigation payload = new()
         {
-            Reader = readerOverride ?? snapshot?.Reader ?? this.selectedReader,
+            Reader = snapshot?.Reader ?? this.selectedReader,
             Snapshot = snapshot,
             InitialTask = initialTask,
         };
         _ = this.Frame.Navigate(typeof(CardPage), payload);
     }
 
+#if !DEBUG
     private static string DiagnosticsLabel()
     {
         Version? version = System.Reflection.Assembly.GetExecutingAssembly().GetName().Version;
@@ -232,6 +252,7 @@ internal sealed partial class MainPage : Page
             ? "RefineID"
             : $"RefineID {version.Major}.{version.Minor}.{version.Build}.{version.Revision}";
     }
+#endif
 
     [SuppressMessage(
         "Design",
@@ -250,7 +271,7 @@ internal sealed partial class MainPage : Page
 
             if (this.contactlessReaderWithoutCan is string reader)
             {
-                this.OpenCardPage(snapshot: null, initialTask: null, readerOverride: reader);
+                await this.PromptAccessNumberAsync(reader).ConfigureAwait(true);
                 return;
             }
 

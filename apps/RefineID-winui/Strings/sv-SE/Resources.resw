@@ -156,24 +156,6 @@
   <data name="ReaderComboBox.AutomationProperties.Name" xml:space="preserve">
     <value>Kortläsare</value>
   </data>
-  <data name="NfcExpander.Header" xml:space="preserve">
-    <value>Kontaktlös NFC</value>
-  </data>
-  <data name="NfcExpander.AutomationProperties.Name" xml:space="preserve">
-    <value>Kontaktlös NFC</value>
-  </data>
-  <data name="CanBox.Header" xml:space="preserve">
-    <value>Kortets åtkomstkod (CAN)</value>
-  </data>
-  <data name="CanBox.AutomationProperties.Name" xml:space="preserve">
-    <value>Kortets åtkomstkod (CAN)</value>
-  </data>
-  <data name="EnableNfcButton.Content" xml:space="preserve">
-    <value>Aktivera NFC-åtkomst</value>
-  </data>
-  <data name="EnableNfcButton.AutomationProperties.Name" xml:space="preserve">
-    <value>Aktivera NFC-åtkomst</value>
-  </data>
   <data name="ChangePin1Tab.Content" xml:space="preserve">
     <value>Byt PIN 1</value>
   </data>
@@ -314,12 +296,6 @@
   </data>
   <data name="CardPageBusyRing.AutomationProperties.Name" xml:space="preserve">
     <value>Kommunicerar med kortet</value>
-  </data>
-  <data name="SelectReaderWithCardFirst" xml:space="preserve">
-    <value>Välj först en läsare med ett kort.</value>
-  </data>
-  <data name="NfcAccessEnabled" xml:space="preserve">
-    <value>Kontaktlös användning är på.</value>
   </data>
   <data name="CardServiceResponseUnreadable" xml:space="preserve">
     <value>Svaret från korttjänsten kunde inte läsas.</value>
