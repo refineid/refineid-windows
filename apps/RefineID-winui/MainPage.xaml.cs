@@ -498,9 +498,12 @@ internal sealed partial class MainPage : Page
             this.remoteHolder = null;
             this.hasPairing = false;
             this.RefreshUi();
-            if (this.isLoaded && ReferenceEquals(this.Frame.Content, this))
+            if (this.isLoaded && ReferenceEquals(this.Frame?.Content, this))
             {
-                if (this.IdentityActionButton.IsEnabled)
+                if (
+                    this.IdentityActionButton.Visibility == Visibility.Visible
+                    && this.IdentityActionButton.IsEnabled
+                )
                 {
                     _ = this.IdentityActionButton.Focus(FocusState.Programmatic);
                 }
@@ -1887,6 +1890,22 @@ internal sealed partial class MainPage : Page
         return this.remoteHolder is not null;
     }
 
+    private void SetIdentityDisplay(string text, Brush? foreground, bool interactive)
+    {
+        this.IdentityLabelText.Text = text;
+        this.IdentityLabelText.Foreground = foreground;
+        this.IdentityLabelText.Visibility = interactive ? Visibility.Collapsed : Visibility.Visible;
+        AutomationProperties.SetName(this.IdentityLabelText, text);
+
+        this.IdentityActionText.Text = text;
+        this.IdentityActionText.Foreground = foreground;
+        this.IdentityActionButton.Visibility = interactive
+            ? Visibility.Visible
+            : Visibility.Collapsed;
+        this.IdentityActionButton.IsEnabled = interactive;
+        AutomationProperties.SetName(this.IdentityActionButton, text);
+    }
+
     private void RefreshUi()
     {
         bool hasStatusMessage =
@@ -1935,41 +1954,42 @@ internal sealed partial class MainPage : Page
             string displayLabel = !string.IsNullOrWhiteSpace(card.Person)
                 ? card.Person
                 : (!string.IsNullOrWhiteSpace(card.Model) ? card.Model : card.Reader);
-            this.IdentityText.Text = displayLabel;
-            this.IdentityText.Foreground = LookupBrush("TextFillColorPrimaryBrush");
-            this.IdentityActionButton.IsEnabled = card.LooksUnactivated;
-            AutomationProperties.SetName(this.IdentityActionButton, displayLabel);
+            this.SetIdentityDisplay(
+                displayLabel,
+                LookupBrush("TextFillColorPrimaryBrush"),
+                interactive: card.LooksUnactivated
+            );
             this.ForgetIdentityButton.Visibility = Visibility.Collapsed;
         }
         else if (this.contactlessReaderWithoutCan is not null)
         {
             string label = Strings.Get("ContactlessAccessNumber");
-            this.IdentityText.Text = label;
-            this.IdentityText.Foreground = LookupBrush(
-                "SystemFillColorCautionBrush",
-                OrangeNoticeBrush
+            this.SetIdentityDisplay(
+                label,
+                LookupBrush("SystemFillColorCautionBrush", OrangeNoticeBrush),
+                interactive: true
             );
-            this.IdentityActionButton.IsEnabled = true;
-            AutomationProperties.SetName(this.IdentityActionButton, label);
             this.ForgetIdentityButton.Visibility = this.hasPairing
                 ? Visibility.Visible
                 : Visibility.Collapsed;
         }
         else if (this.remoteHolder is not null)
         {
-            this.IdentityText.Text = this.remoteHolder;
-            this.IdentityText.Foreground = LookupBrush("TextFillColorPrimaryBrush");
-            this.IdentityActionButton.IsEnabled = false;
-            AutomationProperties.SetName(this.IdentityActionButton, this.remoteHolder);
+            this.SetIdentityDisplay(
+                this.remoteHolder,
+                LookupBrush("TextFillColorPrimaryBrush"),
+                interactive: false
+            );
             this.ForgetIdentityButton.Visibility = Visibility.Visible;
         }
         else
         {
             string label = Strings.Get("ConnectRemoteReader");
-            this.IdentityText.Text = label;
-            this.IdentityText.Foreground = LookupBrush("TextFillColorSecondaryBrush");
-            this.IdentityActionButton.IsEnabled = true;
-            AutomationProperties.SetName(this.IdentityActionButton, label);
+            this.SetIdentityDisplay(
+                label,
+                LookupBrush("TextFillColorSecondaryBrush"),
+                interactive: true
+            );
             this.ForgetIdentityButton.Visibility = this.hasPairing
                 ? Visibility.Visible
                 : Visibility.Collapsed;
