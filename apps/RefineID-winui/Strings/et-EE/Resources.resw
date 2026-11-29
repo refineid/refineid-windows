@@ -1,0 +1,381 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Copyright 2026 Petri Koistinen
+
+  Licensed under the Apache License, Version 2.0 (the "License");
+  you may not use this file except in compliance with the License.
+  You may obtain a copy of the License at
+
+      https://www.apache.org/licenses/LICENSE-2.0
+
+  Unless required by applicable law or agreed to in writing, software
+  distributed under the License is distributed on an "AS IS" BASIS,
+  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+  See the License for the specific language governing permissions and
+  limitations under the License.
+-->
+<root>
+  <resheader name="resmimetype">
+    <value>text/microsoft-resx</value>
+  </resheader>
+  <resheader name="version">
+    <value>2.0</value>
+  </resheader>
+  <resheader name="reader">
+    <value>System.Resources.ResXResourceReader, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value>
+  </resheader>
+  <resheader name="writer">
+    <value>System.Resources.ResXResourceWriter, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value>
+  </resheader>
+  <data name="ForgetIdentityButton.AutomationProperties.Name" xml:space="preserve">
+    <value>Unusta</value>
+  </data>
+  <data name="ForgetIdentityButton.ToolTipService.ToolTip" xml:space="preserve">
+    <value>Unusta</value>
+  </data>
+  <data name="StatusOkButton.Content" xml:space="preserve">
+    <value>OK</value>
+  </data>
+  <data name="OkAction" xml:space="preserve">
+    <value>OK</value>
+  </data>
+  <data name="PinCodesButton.AutomationProperties.Name" xml:space="preserve">
+    <value>PIN-koodid</value>
+  </data>
+  <data name="PinCodesButton.ToolTipService.ToolTip" xml:space="preserve">
+    <value>PIN-koodid</value>
+  </data>
+  <data name="PinCodesTitle" xml:space="preserve">
+    <value>PIN-koodid</value>
+  </data>
+  <data name="PinNeedsReset" xml:space="preserve">
+    <value>PIN-kood tuleb lähtestada</value>
+  </data>
+  <data name="RemoteAccessButton.AutomationProperties.Name" xml:space="preserve">
+    <value>Kaugkasutus</value>
+  </data>
+  <data name="RemoteAccessButton.ToolTipService.ToolTip" xml:space="preserve">
+    <value>Kaugkasutus</value>
+  </data>
+  <data name="Pin2ChangeRequiredNotice.Text" xml:space="preserve">
+    <value>Muuda PIN 2, et saaksid dokumente allkirjastada.</value>
+  </data>
+  <data name="CardPagePin2Notice.Text" xml:space="preserve">
+    <value>Muuda PIN 2, et saaksid dokumente allkirjastada.</value>
+  </data>
+  <data name="Pin2ChangeRequiredText" xml:space="preserve">
+    <value>Muuda PIN 2, et saaksid dokumente allkirjastada.</value>
+  </data>
+  <data name="ChooseDocumentsButton.Content" xml:space="preserve">
+    <value>Vali…</value>
+  </data>
+  <data name="AddDocumentsButton.Content" xml:space="preserve">
+    <value>Lisa…</value>
+  </data>
+  <data name="ClearDocumentsButton.Content" xml:space="preserve">
+    <value>Tühjenda</value>
+  </data>
+  <data name="FormatPdfRadio.Content" xml:space="preserve">
+    <value>PDF</value>
+  </data>
+  <data name="FormatAsicERadio.Content" xml:space="preserve">
+    <value>ASiC-E</value>
+  </data>
+  <data name="VerifyActionButton.Content" xml:space="preserve">
+    <value>Kontrolli…</value>
+  </data>
+  <data name="SignActionButton.Content" xml:space="preserve">
+    <value>Allkirjasta…</value>
+  </data>
+  <data name="SignActionPlain" xml:space="preserve">
+    <value>Allkirjasta</value>
+  </data>
+  <data name="CancelAction" xml:space="preserve">
+    <value>Loobu</value>
+  </data>
+  <data name="EnterSignaturePin2" xml:space="preserve">
+    <value>Sisesta allkirja-PIN 2</value>
+  </data>
+  <data name="DropDocumentsSignOrVerify" xml:space="preserve">
+    <value>Lohista dokumendid siia, et neid allkirjastada või kontrollida.</value>
+  </data>
+  <data name="DropDocumentsVerifyOnly" xml:space="preserve">
+    <value>Lohista dokumendid siia, et neid kontrollida.</value>
+  </data>
+  <data name="RemoveDocumentFormat" xml:space="preserve">
+    <value>Eemalda {0}</value>
+  </data>
+  <data name="VerifyingDocuments" xml:space="preserve">
+    <value>Kontrollimine…</value>
+  </data>
+  <data name="SigningDocumentProgress" xml:space="preserve">
+    <value>Dokumendi allkirjastamine…</value>
+  </data>
+  <data name="DocumentSignedNamed" xml:space="preserve">
+    <value>{0} allkirjastatud</value>
+  </data>
+  <data name="DocumentsSignedCount" xml:space="preserve">
+    <value>{0} dokumenti allkirjastatud</value>
+  </data>
+  <data name="CardChangedDuringPrompt" xml:space="preserve">
+    <value>Kaart vahetus. Proovi uuesti.</value>
+  </data>
+  <data name="BatchChangedDuringPrompt" xml:space="preserve">
+    <value>Valitud dokumendid muutusid. Proovi uuesti.</value>
+  </data>
+  <data name="MainPageBusyRing.AutomationProperties.Name" xml:space="preserve">
+    <value>ID-kaardi andmete lugemine</value>
+  </data>
+  <data name="DriverLaneHint" xml:space="preserve">
+    <value>Lugejas oleva kaardi funktsioonid vajavad FINEID-draivereid. Telefonipõhine allkirjastamine kauglugeja kaudu töötab siiski.</value>
+  </data>
+  <data name="PairingDialog.Title" xml:space="preserve">
+    <value>Kaugkaart</value>
+  </data>
+  <data name="PairingDialog.CloseButtonText" xml:space="preserve">
+    <value>Loobu</value>
+  </data>
+  <data name="CodeBox.AutomationProperties.Name" xml:space="preserve">
+    <value>Sidumiskood</value>
+  </data>
+  <data name="WaitRing.AutomationProperties.Name" xml:space="preserve">
+    <value>Sidumine</value>
+  </data>
+  <data name="PairingDenied" xml:space="preserve">
+    <value>Telefon keeldus sidumisest.</value>
+  </data>
+  <data name="PairingCancelled" xml:space="preserve">
+    <value>Sidumine tühistati.</value>
+  </data>
+  <data name="PairingFailed" xml:space="preserve">
+    <value>Sidumiskatse ebaõnnestus.</value>
+  </data>
+  <data name="ReaderComboBox.Header" xml:space="preserve">
+    <value>Kaardilugeja</value>
+  </data>
+  <data name="ReaderComboBox.AutomationProperties.Name" xml:space="preserve">
+    <value>Kaardilugeja</value>
+  </data>
+  <data name="ChangePin1Tab.Content" xml:space="preserve">
+    <value>Muuda PIN 1</value>
+  </data>
+  <data name="ChangePin1Tab.AutomationProperties.Name" xml:space="preserve">
+    <value>Muuda PIN 1</value>
+  </data>
+  <data name="ChangePin2Tab.Content" xml:space="preserve">
+    <value>Muuda PIN 2</value>
+  </data>
+  <data name="ChangePin2Tab.AutomationProperties.Name" xml:space="preserve">
+    <value>Muuda PIN 2</value>
+  </data>
+  <data name="ResetPin1Tab.Content" xml:space="preserve">
+    <value>Lähtesta PIN 1</value>
+  </data>
+  <data name="ResetPin1Tab.AutomationProperties.Name" xml:space="preserve">
+    <value>Lähtesta PIN 1</value>
+  </data>
+  <data name="ResetPin2Tab.Content" xml:space="preserve">
+    <value>Lähtesta PIN 2</value>
+  </data>
+  <data name="ResetPin2Tab.AutomationProperties.Name" xml:space="preserve">
+    <value>Lähtesta PIN 2</value>
+  </data>
+  <data name="AttemptsLeftLabel.Text" xml:space="preserve">
+    <value>Katseid jäänud:</value>
+  </data>
+  <data name="AttemptsBlocked" xml:space="preserve">
+    <value>blokeeritud</value>
+  </data>
+  <data name="AttemptsUnknown" xml:space="preserve">
+    <value>teadmata</value>
+  </data>
+  <data name="Pin1Label" xml:space="preserve">
+    <value>Põhi-PIN 1</value>
+  </data>
+  <data name="Pin2Label" xml:space="preserve">
+    <value>Allkirja-PIN 2</value>
+  </data>
+  <data name="CurrentPin1Field" xml:space="preserve">
+    <value>Praegune põhi-PIN 1</value>
+  </data>
+  <data name="CurrentPin2Field" xml:space="preserve">
+    <value>Praegune allkirja-PIN 2</value>
+  </data>
+  <data name="PukField" xml:space="preserve">
+    <value>PUK</value>
+  </data>
+  <data name="NewPin1Field" xml:space="preserve">
+    <value>Uus põhi-PIN 1</value>
+  </data>
+  <data name="NewPin2Field" xml:space="preserve">
+    <value>Uus allkirja-PIN 2</value>
+  </data>
+  <data name="RepeatPin1Field" xml:space="preserve">
+    <value>Põhi-PIN 1 uuesti</value>
+  </data>
+  <data name="RepeatPin2Field" xml:space="preserve">
+    <value>Allkirja-PIN 2 uuesti</value>
+  </data>
+  <data name="ChangePin1Action" xml:space="preserve">
+    <value>Muuda põhi-PIN 1</value>
+  </data>
+  <data name="ChangePin2Action" xml:space="preserve">
+    <value>Muuda allkirja-PIN 2</value>
+  </data>
+  <data name="ResetPin1Action" xml:space="preserve">
+    <value>Lähtesta põhi-PIN 1</value>
+  </data>
+  <data name="ResetPin2Action" xml:space="preserve">
+    <value>Lähtesta allkirja-PIN 2</value>
+  </data>
+  <data name="RecoveryPin1Line1" xml:space="preserve">
+    <value>RefineID ei kasuta põhi-PIN 1 viimasel katsel.</value>
+  </data>
+  <data name="RecoveryPin1Line2" xml:space="preserve">
+    <value>Lähtesta põhi-PIN 1 PUK-koodiga või kasuta muud tarkvara.</value>
+  </data>
+  <data name="RecoveryPin2Line1" xml:space="preserve">
+    <value>RefineID ei kasuta allkirja-PIN 2 viimasel katsel.</value>
+  </data>
+  <data name="RecoveryPin2Line2" xml:space="preserve">
+    <value>Lähtesta allkirja-PIN 2 PUK-koodiga või kasuta muud tarkvara.</value>
+  </data>
+  <data name="RecoveryPukLine1" xml:space="preserve">
+    <value>Taasta kaart muu tarkvaraga.</value>
+  </data>
+  <data name="RecoveryPukLine2" xml:space="preserve">
+    <value>RefineID ei kasuta viimast PUK-katset.</value>
+  </data>
+  <data name="ActivationPanel.AutomationProperties.Name" xml:space="preserve">
+    <value>ID-kaardi aktiveerimine</value>
+  </data>
+  <data name="ActivationHeading.Text" xml:space="preserve">
+    <value>ID-kaardi aktiveerimine</value>
+  </data>
+  <data name="IdentityCardActivationHeading" xml:space="preserve">
+    <value>ID-kaardi aktiveerimine</value>
+  </data>
+  <data name="OrganisationCardActivationHeading" xml:space="preserve">
+    <value>Organisatsioonikaardi aktiveerimine</value>
+  </data>
+  <data name="ActivationCodeBox.Header" xml:space="preserve">
+    <value>Aktiveerimis-PIN kirjast</value>
+  </data>
+  <data name="ActivationCodeBox.AutomationProperties.Name" xml:space="preserve">
+    <value>Aktiveerimis-PIN kirjast</value>
+  </data>
+  <data name="ActivationPin1Box.Header" xml:space="preserve">
+    <value>Uus põhi-PIN 1</value>
+  </data>
+  <data name="ActivationPin1Box.AutomationProperties.Name" xml:space="preserve">
+    <value>Uus põhi-PIN 1</value>
+  </data>
+  <data name="ActivationPin1ConfirmationBox.Header" xml:space="preserve">
+    <value>Põhi-PIN 1 uuesti</value>
+  </data>
+  <data name="ActivationPin1ConfirmationBox.AutomationProperties.Name" xml:space="preserve">
+    <value>Põhi-PIN 1 uuesti</value>
+  </data>
+  <data name="ActivationPin2Box.Header" xml:space="preserve">
+    <value>Uus allkirja-PIN 2</value>
+  </data>
+  <data name="ActivationPin2Box.AutomationProperties.Name" xml:space="preserve">
+    <value>Uus allkirja-PIN 2</value>
+  </data>
+  <data name="ActivationPin2ConfirmationBox.Header" xml:space="preserve">
+    <value>Allkirja-PIN 2 uuesti</value>
+  </data>
+  <data name="ActivationPin2ConfirmationBox.AutomationProperties.Name" xml:space="preserve">
+    <value>Allkirja-PIN 2 uuesti</value>
+  </data>
+  <data name="ActivateButton.Content" xml:space="preserve">
+    <value>Aktiveeri ID-kaart</value>
+  </data>
+  <data name="ActivateButton.AutomationProperties.Name" xml:space="preserve">
+    <value>Aktiveeri ID-kaart</value>
+  </data>
+  <data name="CardPageBusyRing.AutomationProperties.Name" xml:space="preserve">
+    <value>Suhtlemine kaardiga</value>
+  </data>
+  <data name="CardServiceResponseUnreadable" xml:space="preserve">
+    <value>Kaarditeenuse vastust ei saanud lugeda.</value>
+  </data>
+  <data name="InsertCardInContactReaderFirst" xml:space="preserve">
+    <value>Sisesta kaart esmalt kontaktlugejasse.</value>
+  </data>
+  <data name="DocumentVerifyTitle" xml:space="preserve">
+    <value>Kontrolli</value>
+  </data>
+  <data name="FileChooserNotOpened" xml:space="preserve">
+    <value>Failivalijat ei saanud avada.</value>
+  </data>
+  <data name="SignatureValid" xml:space="preserve">
+    <value>Kehtiv</value>
+  </data>
+  <data name="SignatureIndeterminate" xml:space="preserve">
+    <value>Kinnitamata</value>
+  </data>
+  <data name="SignatureInvalid" xml:space="preserve">
+    <value>Vigane</value>
+  </data>
+  <data name="SignatureDidNotVerify" xml:space="preserve">
+    <value>{0}: allkirja kontrollimine ebaõnnestus</value>
+  </data>
+  <data name="DocumentSignedDevelopment" xml:space="preserve">
+    <value>{0} allkirjastatud (arendusversioon)</value>
+  </data>
+  <data name="DocumentsSignedCountDevelopment" xml:space="preserve">
+    <value>{0} faili allkirjastatud (arendusversioon)</value>
+  </data>
+  <data name="UnexpectedOperationError" xml:space="preserve">
+    <value>Toimingut ei saanud lõpule viia.</value>
+  </data>
+  <data name="NoFilesDropped" xml:space="preserve">
+    <value>Allkirjastamiseks või kontrollimiseks lohista kaustade asemel faile.</value>
+  </data>
+  <data name="PinPromptSummarySingle" xml:space="preserve">
+    <value>{0} — {1} ({2})</value>
+  </data>
+  <data name="PinPromptSummaryBatch" xml:space="preserve">
+    <value>{0} — {1} faili ({2})</value>
+  </data>
+  <data name="ReaderSelectorBox.AutomationProperties.Name" xml:space="preserve">
+    <value>Kaardilugeja</value>
+  </data>
+  <data name="DocumentDropBox.AutomationProperties.Name" xml:space="preserve">
+    <value>Dokumendid</value>
+  </data>
+  <data name="CardServiceNotInstalled" xml:space="preserve">
+    <value>Kaarditeenus ei ole paigaldatud.</value>
+  </data>
+  <data name="EntryValid" xml:space="preserve">
+    <value>Sobiv sisestus</value>
+  </data>
+  <data name="EntryInvalid" xml:space="preserve">
+    <value>Vigane sisestus</value>
+  </data>
+  <data name="EntriesDiffer" xml:space="preserve">
+    <value>Uued sisestused ei ühti.</value>
+  </data>
+  <data name="ConnectRemoteReader" xml:space="preserve">
+    <value>Ühenda kauglugeja</value>
+  </data>
+  <data name="ContactlessAccessNumber" xml:space="preserve">
+    <value>Luba kontaktivaba kasutus</value>
+  </data>
+  <data name="AccessNumberDialog.Title" xml:space="preserve">
+    <value>Kontaktivaba (NFC)</value>
+  </data>
+  <data name="AccessNumberDialog.CloseButtonText" xml:space="preserve">
+    <value>Loobu</value>
+  </data>
+  <data name="AccessNumberBox.AutomationProperties.Name" xml:space="preserve">
+    <value>Kaardi juurdepääsunumber (CAN)</value>
+  </data>
+  <data name="AccessNumberReveal.AutomationProperties.Name" xml:space="preserve">
+    <value>Kuva CAN</value>
+  </data>
+  <data name="AccessNumberWaitRing.AutomationProperties.Name" xml:space="preserve">
+    <value>Juurdepääsunumbri kontrollimine</value>
+  </data>
+</root>

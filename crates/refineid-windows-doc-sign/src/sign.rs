@@ -242,6 +242,8 @@ mod tests {
 
     /// The Windows language identifier of Finnish (Finland), winnt.h.
     const FINNISH_FINLAND: u16 = 0x040b;
+    /// The Windows language identifier of Estonian (Estonia), winnt.h.
+    const ESTONIAN_ESTONIA: u16 = 0x0425;
     /// The Windows language identifier of German (Germany), winnt.h.
     const GERMAN_GERMANY: u16 = 0x0407;
     /// An anchor the request carries unread.
@@ -288,6 +290,17 @@ mod tests {
         assert!(container.archive);
         assert!(container.long_term);
         assert_eq!(container.metadata.reason.as_deref(), Some("review"));
+        let estonian_pdf = document_request(
+            Format::Pades,
+            None,
+            StampLanguage::for_windows_language(ESTONIAN_ESTONIA),
+            SIGNING_TIME,
+            vec![ANCHOR.to_vec()],
+        );
+        assert_eq!(
+            estonian_pdf.metadata.visible_signature,
+            Some(VisibleSignature::verification(StampLanguage::Estonian))
+        );
         let xades = document_request(
             Format::AsicEXades,
             None,
