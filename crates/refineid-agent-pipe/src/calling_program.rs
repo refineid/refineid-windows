@@ -102,6 +102,8 @@ pub enum InterfaceLanguage {
     Finnish,
     /// Swedish.
     Swedish,
+    /// Estonian.
+    Estonian,
 }
 
 /// The bits of a Windows language identifier that hold its primary
@@ -111,6 +113,8 @@ const PRIMARY_LANGUAGE_MASK: u16 = 0x03ff;
 const LANGUAGE_FINNISH: u16 = 0x0b;
 /// `LANG_SWEDISH` (Microsoft, "Language Identifier Constants and Strings").
 const LANGUAGE_SWEDISH: u16 = 0x1d;
+/// `LANG_ESTONIAN` (Microsoft, "Language Identifier Constants and Strings").
+const LANGUAGE_ESTONIAN: u16 = 0x25;
 
 impl InterfaceLanguage {
     /// The language of a Windows language identifier, judged by its primary
@@ -120,6 +124,7 @@ impl InterfaceLanguage {
         match language_id & PRIMARY_LANGUAGE_MASK {
             LANGUAGE_FINNISH => Self::Finnish,
             LANGUAGE_SWEDISH => Self::Swedish,
+            LANGUAGE_ESTONIAN => Self::Estonian,
             _ => Self::English,
         }
     }
@@ -158,6 +163,12 @@ pub fn unnamed_document_description(
         ),
         (InterfaceLanguage::Swedish, true) => {
             format!("{program} begär en underskrift (programmet namngav inte dokumentet)")
+        }
+        (InterfaceLanguage::Estonian, false) => {
+            format!("{program} arvutis {computer} palub allkirja (programm ei nimetanud dokumenti)")
+        }
+        (InterfaceLanguage::Estonian, true) => {
+            format!("{program} palub allkirja (programm ei nimetanud dokumenti)")
         }
     }
 }
@@ -259,6 +270,7 @@ mod tests {
             InterfaceLanguage::English,
             InterfaceLanguage::Finnish,
             InterfaceLanguage::Swedish,
+            InterfaceLanguage::Estonian,
         ] {
             let description = unnamed_document_description(&named, &long, language);
             assert!(description.len() <= DOCUMENT_NAME_BYTES, "{language:?}");
@@ -269,6 +281,7 @@ mod tests {
     fn a_windows_language_is_judged_by_its_primary_language() {
         const FINNISH_FINLAND: u16 = 0x040b;
         const SWEDISH_FINLAND: u16 = 0x081d;
+        const ESTONIAN_ESTONIA: u16 = 0x0425;
         const GERMAN_GERMANY: u16 = 0x0407;
         assert_eq!(
             InterfaceLanguage::for_windows_language(FINNISH_FINLAND),
@@ -277,6 +290,10 @@ mod tests {
         assert_eq!(
             InterfaceLanguage::for_windows_language(SWEDISH_FINLAND),
             InterfaceLanguage::Swedish
+        );
+        assert_eq!(
+            InterfaceLanguage::for_windows_language(ESTONIAN_ESTONIA),
+            InterfaceLanguage::Estonian
         );
         assert_eq!(
             InterfaceLanguage::for_windows_language(GERMAN_GERMANY),
