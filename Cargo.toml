@@ -22,7 +22,7 @@ members = [
 ]
 
 [workspace.package]
-version = "26.11.29"
+version = "26.12.2"
 edition = "2024"
 license = "Apache-2.0"
 authors = ["Petri Koistinen"]
@@ -76,9 +76,9 @@ walkdir = "2"
 # No default features: the `std` feature pulls `windows-future`,
 # which does not compile for non-Windows hosts and would break
 # host-side `cargo check` of the GUI crate.
-windows = { version = "0.62", default-features = false }
+windows = { version = "0.101.0", default-features = false }
 zeroize = { version = "1", features = ["zeroize_derive"] }
-windows-sys = { version = "0.61.2", features = [
+windows-sys = { version = "0.101.0", features = [
     "Win32_Foundation",
     "Win32_System_ApplicationInstallationAndServicing",
     "Win32_Security_Credentials",
