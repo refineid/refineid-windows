@@ -674,8 +674,8 @@ dependencies = [
 
 [[package]]
 name = "refineid-apdu"
-version = "26.11.29"
-source = "git+https://github.com/refineid/refineid-core.git?branch=main#c6cdd66aa730d7d06c9e5b2fc8d428f23a6c148e"
+version = "26.12.2"
+source = "git+https://github.com/refineid/refineid-core.git?branch=main#a5c145aded9c2d5829434c1a93a49473c783ef05"
 dependencies = [
  "refineid-build-number",
  "zeroize",
@@ -683,13 +683,13 @@ dependencies = [
 
 [[package]]
 name = "refineid-atr"
-version = "26.11.29"
-source = "git+https://github.com/refineid/refineid-core.git?branch=main#c6cdd66aa730d7d06c9e5b2fc8d428f23a6c148e"
+version = "26.12.2"
+source = "git+https://github.com/refineid/refineid-core.git?branch=main#a5c145aded9c2d5829434c1a93a49473c783ef05"
 
 [[package]]
 name = "refineid-auth"
-version = "26.11.29"
-source = "git+https://github.com/refineid/refineid-core.git?branch=main#c6cdd66aa730d7d06c9e5b2fc8d428f23a6c148e"
+version = "26.12.2"
+source = "git+https://github.com/refineid/refineid-core.git?branch=main#a5c145aded9c2d5829434c1a93a49473c783ef05"
 dependencies = [
  "getrandom",
  "hmac",
@@ -703,13 +703,13 @@ dependencies = [
 
 [[package]]
 name = "refineid-ber"
-version = "26.11.29"
-source = "git+https://github.com/refineid/refineid-core.git?branch=main#c6cdd66aa730d7d06c9e5b2fc8d428f23a6c148e"
+version = "26.12.2"
+source = "git+https://github.com/refineid/refineid-core.git?branch=main#a5c145aded9c2d5829434c1a93a49473c783ef05"
 
 [[package]]
 name = "refineid-build-number"
-version = "26.11.29"
-source = "git+https://github.com/refineid/refineid-core.git?branch=main#c6cdd66aa730d7d06c9e5b2fc8d428f23a6c148e"
+version = "26.12.2"
+source = "git+https://github.com/refineid/refineid-core.git?branch=main#a5c145aded9c2d5829434c1a93a49473c783ef05"
 
 [[package]]
 name = "refineid-card-manager-core"
@@ -730,8 +730,8 @@ dependencies = [
 
 [[package]]
 name = "refineid-cms"
-version = "26.11.29"
-source = "git+https://github.com/refineid/refineid-core.git?branch=main#c6cdd66aa730d7d06c9e5b2fc8d428f23a6c148e"
+version = "26.12.2"
+source = "git+https://github.com/refineid/refineid-core.git?branch=main#a5c145aded9c2d5829434c1a93a49473c783ef05"
 dependencies = [
  "base64ct",
  "const-oid",
@@ -756,8 +756,8 @@ dependencies = [
 
 [[package]]
 name = "refineid-digest"
-version = "26.11.29"
-source = "git+https://github.com/refineid/refineid-core.git?branch=main#c6cdd66aa730d7d06c9e5b2fc8d428f23a6c148e"
+version = "26.12.2"
+source = "git+https://github.com/refineid/refineid-core.git?branch=main#a5c145aded9c2d5829434c1a93a49473c783ef05"
 dependencies = [
  "md-5",
  "sha1",
@@ -766,8 +766,8 @@ dependencies = [
 
 [[package]]
 name = "refineid-doc-sign"
-version = "26.11.29"
-source = "git+https://github.com/refineid/refineid-core.git?branch=main#c6cdd66aa730d7d06c9e5b2fc8d428f23a6c148e"
+version = "26.12.2"
+source = "git+https://github.com/refineid/refineid-core.git?branch=main#a5c145aded9c2d5829434c1a93a49473c783ef05"
 dependencies = [
  "base64ct",
  "const-oid",
@@ -795,8 +795,8 @@ dependencies = [
 
 [[package]]
 name = "refineid-emrtd"
-version = "26.11.29"
-source = "git+https://github.com/refineid/refineid-core.git?branch=main#c6cdd66aa730d7d06c9e5b2fc8d428f23a6c148e"
+version = "26.12.2"
+source = "git+https://github.com/refineid/refineid-core.git?branch=main#a5c145aded9c2d5829434c1a93a49473c783ef05"
 dependencies = [
  "refineid-apdu",
  "refineid-ber",
@@ -854,8 +854,8 @@ dependencies = [
 
 [[package]]
 name = "refineid-pace"
-version = "26.11.29"
-source = "git+https://github.com/refineid/refineid-core.git?branch=main#c6cdd66aa730d7d06c9e5b2fc8d428f23a6c148e"
+version = "26.12.2"
+source = "git+https://github.com/refineid/refineid-core.git?branch=main#a5c145aded9c2d5829434c1a93a49473c783ef05"
 dependencies = [
  "aes",
  "bp384",
@@ -876,8 +876,8 @@ dependencies = [
 
 [[package]]
 name = "refineid-pcsc"
-version = "26.11.29"
-source = "git+https://github.com/refineid/refineid-core.git?branch=main#c6cdd66aa730d7d06c9e5b2fc8d428f23a6c148e"
+version = "26.12.2"
+source = "git+https://github.com/refineid/refineid-core.git?branch=main#a5c145aded9c2d5829434c1a93a49473c783ef05"
 dependencies = [
  "pcsc",
  "refineid-apdu",
@@ -886,8 +886,21 @@ dependencies = [
 
 [[package]]
 name = "refineid-pkcs11"
-version = "26.11.29"
-source = "git+https://github.com/refineid/refineid-core.git?branch=main#c6cdd66aa730d7d06c9e5b2fc8d428f23a6c148e"
+version = "26.12.2"
+dependencies = [
+ "refineid-agent-pipe",
+ "refineid-cms",
+ "refineid-dev-errors",
+ "refineid-pkcs11 26.12.2 (git+https://github.com/refineid/refineid-core.git?branch=main)",
+ "refineid-rapp-core",
+ "refineid-remote",
+ "refineid-windows-credential-store",
+]
+
+[[package]]
+name = "refineid-pkcs11"
+version = "26.12.2"
+source = "git+https://github.com/refineid/refineid-core.git?branch=main#a5c145aded9c2d5829434c1a93a49473c783ef05"
 dependencies = [
  "getrandom",
  "hex",
@@ -906,22 +919,9 @@ dependencies = [
 ]
 
 [[package]]
-name = "refineid-pkcs11"
-version = "26.12.2"
-dependencies = [
- "refineid-agent-pipe",
- "refineid-cms",
- "refineid-dev-errors",
- "refineid-pkcs11 26.11.29",
- "refineid-rapp-core",
- "refineid-remote",
- "refineid-windows-credential-store",
-]
-
-[[package]]
 name = "refineid-pkcs15"
-version = "26.11.29"
-source = "git+https://github.com/refineid/refineid-core.git?branch=main#c6cdd66aa730d7d06c9e5b2fc8d428f23a6c148e"
+version = "26.12.2"
+source = "git+https://github.com/refineid/refineid-core.git?branch=main#a5c145aded9c2d5829434c1a93a49473c783ef05"
 dependencies = [
  "refineid-apdu",
  "refineid-ber",
@@ -930,8 +930,8 @@ dependencies = [
 
 [[package]]
 name = "refineid-rapp"
-version = "26.11.29"
-source = "git+https://github.com/refineid/refineid-core.git?branch=main#c6cdd66aa730d7d06c9e5b2fc8d428f23a6c148e"
+version = "26.12.2"
+source = "git+https://github.com/refineid/refineid-core.git?branch=main#a5c145aded9c2d5829434c1a93a49473c783ef05"
 dependencies = [
  "chacha20poly1305",
  "curve25519-dalek",
@@ -1006,8 +1006,8 @@ dependencies = [
 
 [[package]]
 name = "refineid-remote"
-version = "26.11.29"
-source = "git+https://github.com/refineid/refineid-core.git?branch=main#c6cdd66aa730d7d06c9e5b2fc8d428f23a6c148e"
+version = "26.12.2"
+source = "git+https://github.com/refineid/refineid-core.git?branch=main#a5c145aded9c2d5829434c1a93a49473c783ef05"
 dependencies = [
  "refineid-digest",
 ]
@@ -1033,8 +1033,8 @@ dependencies = [
 
 [[package]]
 name = "refineid-sign"
-version = "26.11.29"
-source = "git+https://github.com/refineid/refineid-core.git?branch=main#c6cdd66aa730d7d06c9e5b2fc8d428f23a6c148e"
+version = "26.12.2"
+source = "git+https://github.com/refineid/refineid-core.git?branch=main#a5c145aded9c2d5829434c1a93a49473c783ef05"
 dependencies = [
  "refineid-apdu",
  "refineid-auth",
@@ -1091,8 +1091,8 @@ dependencies = [
 
 [[package]]
 name = "refineid-x509"
-version = "26.11.29"
-source = "git+https://github.com/refineid/refineid-core.git?branch=main#c6cdd66aa730d7d06c9e5b2fc8d428f23a6c148e"
+version = "26.12.2"
+source = "git+https://github.com/refineid/refineid-core.git?branch=main#a5c145aded9c2d5829434c1a93a49473c783ef05"
 dependencies = [
  "refineid-ber",
 ]
