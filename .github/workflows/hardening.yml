@@ -1,0 +1,83 @@
+name: hardening
+
+# Separate nightly and manual hardening checks on Windows. Never
+# triggered on pull requests so PR review stays fast.
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "30 3 * * *"
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  coverage:
+    name: Coverage (llvm-cov)
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install llvm-tools component
+        run: rustup component add llvm-tools
+
+      - name: Install cargo-llvm-cov
+        uses: taiki-e/install-action@ab49d3c64680143e184118bed66a46419fc15519 # v2.90.5
+        with:
+          tool: cargo-llvm-cov
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - name: Measure coverage on core crates
+        run: >-
+          cargo llvm-cov --locked --summary-only
+          -p refineid-card-manager-core
+          -p refineid-rapp-core
+          -p refineid-agent-pipe
+          -p refineid-dev-errors
+          -p refineid-stamp
+
+  mutants:
+    name: Mutation testing (cargo-mutants)
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install cargo-mutants
+        uses: taiki-e/install-action@ab49d3c64680143e184118bed66a46419fc15519 # v2.90.5
+        with:
+          tool: cargo-mutants
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - name: Run cargo-mutants on core crates
+        shell: pwsh
+        run: |
+          cargo mutants `
+            -p refineid-card-manager-core `
+            -p refineid-rapp-core `
+            -p refineid-agent-pipe `
+            -p refineid-dev-errors `
+            -p refineid-stamp `
+            --jobs 2 `
+            --timeout 120 `
+            -- --locked
+          $rc = $LASTEXITCODE
+          if ($rc -eq 2) {
+            Write-Output "::warning::cargo-mutants found surviving mutants (see log for details)"
+            exit 0
+          }
+          exit $rc
