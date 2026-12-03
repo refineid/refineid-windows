@@ -47,13 +47,15 @@ jobs:
             echo "moved=yes" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Stamp the version as a code-level change
-        if: steps.moved.outputs.moved == 'yes'
-        run: ./scripts/version-stamp.sh
-
+      # The stamp script runs a workspace check, which builds pcsc-sys and
+      # needs the PC/SC headers, so the system packages come first.
       - name: Install system dependencies
         if: steps.moved.outputs.moved == 'yes'
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libpcsclite-dev pkg-config
+
+      - name: Stamp the version as a code-level change
+        if: steps.moved.outputs.moved == 'yes'
+        run: ./scripts/version-stamp.sh
 
       - name: Check that the tree builds on the moved core
         id: check
