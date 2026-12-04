@@ -6,7 +6,7 @@
   (Rust `.rs` files must be valid UTF-8). Preserve a protocol fixture's exact
   specified byte encoding.
 - No AI attribution in commits.
-- New source files carry `Copyright 2026 Petri Koistinen` with no
+- New source files carry `Copyright YEAR Petri Koistinen` with no
   email address and HTTPS license URLs; shell scripts carry the
   one-line form under the shebang, PowerShell keeps its multi-line
   form.
