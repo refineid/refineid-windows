@@ -1,8 +1,8 @@
 // Copyright 2026 Petri Koistinen. Licensed under the Apache License, Version 2.0.
 //! Identity screen backend: one-shot snapshot reads, rendered for display.
 //! Read-only; the photo path runs PACE with the operator-supplied CAN.
-use refineid_auth::PinStatus;
-use refineid_card_manager_core::card_pin::PIN2_CHANGE_NOTICE;
+use refineid_auth::{CardPinLengths, PinReferenceScheme, PinStatus};
+use refineid_card_manager_core::card_pin::{ActivationEvidence, PIN2_CHANGE_NOTICE};
 use refineid_card_manager_core::service::{self, CardSnapshot};
 use refineid_emrtd::{CardFaceImage, EmrtdOps as _, ImageFormat};
 use refineid_pace::{Can, CanError, SmTransport, UnvalidatedCan, read_card_access, run_pace};
@@ -20,31 +20,21 @@ pub fn first_present_reader() -> Option<String> {
     service::present_readers().ok()?.into_iter().next()
 }
 
+/// All readers currently reporting a card.
+pub fn present_readers() -> Vec<String> {
+    service::present_readers().unwrap_or_default()
+}
+
 /// Read and render the identity panel for one reader.
 pub fn read_identity(reader: &str) -> Result<String, String> {
     Ok(format_view(&read_identity_view(reader)?))
 }
 
-/// Severity of a credential state for status coloring.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum StateKind {
-    /// Healthy / ready.
-    Ok,
-    /// Low retries; warn before acting.
-    Warn,
-    /// Locked or invalidated.
-    Bad,
-    /// Unknown or uninformative probe result.
-    Neutral,
-}
-
-/// A display string plus its severity.
+/// Display string for a credential state.
 #[derive(Debug, Clone)]
 pub struct StateText {
     /// Rendered text (retry counts, never secrets).
     pub text: String,
-    /// Severity for status coloring.
-    pub kind: StateKind,
 }
 
 /// User-visible attention state for the displayed card, aligned with the
@@ -111,6 +101,13 @@ const fn is_on_last_try(status: Option<&PinStatus>) -> bool {
     matches!(status, Some(PinStatus::Remaining(retries)) if retries.get() == 1)
 }
 
+/// Full retry count for `EstEID` cards.
+const ESTONIAN_RETRY_LIMIT: u8 = 3;
+/// Full retry count for FINEID cards.
+const FINEID_RETRY_LIMIT: u8 = 5;
+/// Single remaining attempt (retry floor).
+const RETRY_FLOOR: u8 = 1;
+
 /// Structured identity panel: one field per UI row.
 #[derive(Debug, Clone)]
 pub struct IdentityView {
@@ -130,10 +127,93 @@ pub struct IdentityView {
     pub pin2: StateText,
     /// PUK state.
     pub puk: StateText,
+    /// PIN and PUK length limits accepted by this card.
+    pub lengths: CardPinLengths,
+    /// Whether the card still awaits factory activation.
+    pub awaiting_activation: bool,
+    /// Whether this is an organisation card.
+    pub is_organization: bool,
     /// Whether `EstEID` 2025 initial PIN 2 still blocks document signing.
     pub pin2_requires_change_before_signing: bool,
     /// Recovery / attention state for the displayed card.
     pub attention: CardAttention,
+    /// Compact "Attempts left: ..." line and critical flag when any counter is below full.
+    pub attempts_footer: Option<(String, bool)>,
+}
+
+/// Format the PIN Codes footer ("Attempts left: ...") listing only counters
+/// below full, plus whether any entry is at or below the 1-try floor.
+#[must_use]
+pub fn attempts_footer_from_snapshot(snapshot: &CardSnapshot) -> Option<(String, bool)> {
+    let limit = if snapshot.numbering == PinReferenceScheme::Estonian {
+        ESTONIAN_RETRY_LIMIT
+    } else {
+        FINEID_RETRY_LIMIT
+    };
+    let mut parts: Vec<String> = Vec::new();
+    let mut critical = false;
+    push_attempt_entry(
+        &mut parts,
+        &mut critical,
+        "Basic PIN 1",
+        snapshot.pin1.as_ref(),
+        limit,
+        true,
+    );
+    push_attempt_entry(
+        &mut parts,
+        &mut critical,
+        "Signature PIN 2",
+        snapshot.pin2.as_ref(),
+        limit,
+        true,
+    );
+    push_attempt_entry(
+        &mut parts,
+        &mut critical,
+        "PUK",
+        snapshot.puk.as_ref(),
+        limit,
+        false,
+    );
+    if parts.is_empty() {
+        None
+    } else {
+        Some((format!("Attempts left: {}", parts.join("   ")), critical))
+    }
+}
+
+fn push_attempt_entry(
+    parts: &mut Vec<String>,
+    critical: &mut bool,
+    name: &str,
+    status: Option<&PinStatus>,
+    limit: u8,
+    show_denominator: bool,
+) {
+    match status {
+        Some(PinStatus::Locked) => {
+            *critical = true;
+            parts.push(format!("{name}: blocked"));
+        }
+        Some(PinStatus::Remaining(retries)) => {
+            let left = retries.get();
+            if left == 0 {
+                *critical = true;
+                parts.push(format!("{name}: blocked"));
+            } else if left < limit {
+                if left <= RETRY_FLOOR {
+                    *critical = true;
+                }
+                if show_denominator {
+                    parts.push(format!("{name}: {left}/{limit}"));
+                } else {
+                    parts.push(format!("{name}: {left}"));
+                }
+            }
+        }
+        _ => {}
+    }
 }
 
 /// Read the structured identity panel for one reader.
@@ -172,55 +252,19 @@ fn view(snapshot: &CardSnapshot) -> IdentityView {
             .map_or_else(|| String::from("not used"), |len| format!("{len} digits")),
         pin1: StateText {
             text: credential_label(snapshot.pin1.as_ref(), snapshot.pin1_changed),
-            kind: pin_kind(snapshot.pin1.as_ref()),
         },
         pin2: StateText {
             text: credential_label(snapshot.pin2.as_ref(), snapshot.pin2_changed),
-            kind: pin_kind(snapshot.pin2.as_ref()),
         },
         puk: StateText {
             text: puk_label(snapshot.puk.as_ref()),
-            kind: puk_kind(snapshot.puk.as_ref()),
         },
+        lengths: snapshot.lengths,
+        awaiting_activation: snapshot.activation == ActivationEvidence::Unactivated,
+        is_organization: snapshot.numbering == PinReferenceScheme::Organizational,
         pin2_requires_change_before_signing: snapshot.pin2_requires_change_before_signing(),
         attention: CardAttention::from_snapshot(snapshot),
-    }
-}
-
-pub const fn pin_kind(status: Option<&PinStatus>) -> StateKind {
-    match status {
-        Some(PinStatus::Verified) => StateKind::Ok,
-        Some(PinStatus::Remaining(retries)) => {
-            let left = retries.get();
-            if left == 0 {
-                StateKind::Bad
-            } else if left == 1 {
-                StateKind::Warn
-            } else {
-                StateKind::Ok
-            }
-        }
-        Some(PinStatus::Locked) => StateKind::Bad,
-        _ => StateKind::Neutral,
-    }
-}
-
-pub const fn puk_kind(status: Option<&PinStatus>) -> StateKind {
-    match status {
-        Some(PinStatus::Remaining(retries)) => {
-            let left = retries.get();
-            if left == 0 {
-                StateKind::Bad
-            } else if left == 1 {
-                StateKind::Warn
-            } else {
-                StateKind::Ok
-            }
-        }
-        Some(PinStatus::Locked) => StateKind::Bad,
-        Some(PinStatus::Verified | PinStatus::NoInfo | PinStatus::Other(_)) | None => {
-            StateKind::Neutral
-        }
+        attempts_footer: attempts_footer_from_snapshot(snapshot),
     }
 }
 
@@ -256,14 +300,10 @@ pub fn read_identity_and_photo(reader: &str, can: Can) -> Result<String, String>
     Ok(format!("{identity}\r\nPhoto: {photo}"))
 }
 
-/// Photo outcome: a report line plus, for JPEG faces, the bytes the
-/// GUI displays. The face stays in memory: no file holds it.
+/// Photo outcome: a one-line report of the DG2 face read.
 pub struct PhotoOutcome {
     /// One-line report (`read ...`).
     pub report: String,
-    /// The JPEG for in-window display. `None` for JPEG2000 (no OS
-    /// decoder) and when no face was found.
-    pub display_jpeg: Option<Vec<u8>>,
 }
 
 /// The files in the per-user temp directory that hold a holder's face if
@@ -313,7 +353,6 @@ fn photo_outcome(face: Option<&CardFaceImage>) -> PhotoOutcome {
     let Some(face) = face else {
         return PhotoOutcome {
             report: String::from("DG2 read but no recognised JPEG/JPEG2000 image."),
-            display_jpeg: None,
         };
     };
     let bytes = face.image_bytes();
@@ -323,7 +362,6 @@ fn photo_outcome(face: Option<&CardFaceImage>) -> PhotoOutcome {
     };
     PhotoOutcome {
         report: format!("read {} bytes ({format})", bytes.len()),
-        display_jpeg: (face.format() == ImageFormat::Jpeg).then(|| bytes.to_vec()),
     }
 }
 

@@ -22,6 +22,8 @@
 )]
 
 #[cfg(windows)]
+pub(crate) mod paint;
+#[cfg(windows)]
 pub(crate) mod win_main;
 
 #[cfg(any(windows, test))]
