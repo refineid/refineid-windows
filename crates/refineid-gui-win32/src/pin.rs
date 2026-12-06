@@ -21,10 +21,6 @@ use refineid_card_manager_core::service;
 use refineid_pkcs15::TokenSerial;
 use zeroize::Zeroize;
 
-use crate::identity::{
-    CardAttention, StateText, credential_label, pin_kind, puk_kind, puk_label, short_error,
-};
-
 /// Number of modes in the PIN operation selector.
 const MODE_COUNT: usize = 5;
 /// Maximum input rows across all PIN modes.
@@ -50,14 +46,21 @@ const FIELD_THREE: usize = 3;
 /// Display cap for flattened single-line operation error messages.
 const OP_ERROR_CAP: usize = 400;
 
-/// Combobox entries, in dispatch order. The UI and [`prepare`]
+/// Number of segmented PIN task tabs (excluding activation).
+pub const TAB_COUNT: usize = 4;
+
+/// Segmented tab labels matching the macOS / iOS PIN Codes screen.
+pub const TAB_LABELS: [&str; TAB_COUNT] =
+    ["Change PIN 1", "Change PIN 2", "Reset PIN 1", "Reset PIN 2"];
+
+/// Action button labels, in dispatch order. The UI and [`prepare`]
 /// share these indices.
 pub const MODES: [&str; MODE_COUNT] = [
     "Change Basic PIN 1",
     "Change Signature PIN 2",
-    "Unblock Basic PIN 1 (PUK)",
-    "Unblock Signature PIN 2 (PUK)",
-    "Activate new card",
+    "Reset Basic PIN 1",
+    "Reset Signature PIN 2",
+    "Activate identity card",
 ];
 
 /// The labels of one PIN's fields, as the form shows them and as the
@@ -85,33 +88,33 @@ const PIN2_FIELDS: PinFields = PinFields {
 /// that row.
 pub const FIELDS: [[&str; MAX_FIELD_COUNT]; MODE_COUNT] = [
     [
-        "Current Basic PIN 1:",
-        "New Basic PIN 1:",
-        "Basic PIN 1 again:",
+        "Current Basic PIN 1",
+        "New Basic PIN 1",
+        "Basic PIN 1 again",
         "",
         "",
     ],
     [
-        "Current Signature PIN 2:",
-        "New Signature PIN 2:",
-        "Signature PIN 2 again:",
+        "Current Signature PIN 2",
+        "New Signature PIN 2",
+        "Signature PIN 2 again",
         "",
         "",
     ],
-    ["PUK:", "New Basic PIN 1:", "Basic PIN 1 again:", "", ""],
+    ["PUK", "New Basic PIN 1", "Basic PIN 1 again", "", ""],
     [
-        "PUK:",
-        "New Signature PIN 2:",
-        "Signature PIN 2 again:",
+        "PUK",
+        "New Signature PIN 2",
+        "Signature PIN 2 again",
         "",
         "",
     ],
     [
-        "Activation PIN:",
-        "New Basic PIN 1:",
-        "Basic PIN 1 again:",
-        "New Signature PIN 2:",
-        "Signature PIN 2 again:",
+        "Activation PIN",
+        "New Basic PIN 1",
+        "Basic PIN 1 again",
+        "New Signature PIN 2",
+        "Signature PIN 2 again",
     ],
 ];
 
@@ -128,56 +131,6 @@ pub enum PinJob {
         pin1: Option<Pin1>,
         pin2: Option<Pin2>,
     },
-}
-
-/// Structured PIN status panel: one field per UI row.
-#[derive(Debug, Clone)]
-pub struct PinStatusView {
-    /// Reader name the status view was read from.
-    pub reader: String,
-    /// Holder rendering.
-    pub holder: String,
-    /// Card serial rendering.
-    pub serial: String,
-    /// PIN1 state.
-    pub pin1: StateText,
-    /// PIN2 state.
-    pub pin2: StateText,
-    /// PUK state.
-    pub puk: StateText,
-    /// The PIN 1, PIN 2 and PUK lengths the card accepts, which the PIN
-    /// form validates its entries against.
-    pub lengths: CardPinLengths,
-    /// Whether `EstEID` 2025 initial PIN 2 must be changed before signing.
-    pub pin2_requires_change_before_signing: bool,
-    /// Card recovery / attention state.
-    pub attention: CardAttention,
-}
-
-/// Read the structured PIN status panel for one reader.
-pub fn read_status_view(reader: &str) -> Result<PinStatusView, String> {
-    let filter = service::reader_filter(reader.to_owned());
-    let snapshot = service::inspect(Some(&filter)).map_err(|error| short_error(&error))?;
-    Ok(PinStatusView {
-        reader: snapshot.reader.clone(),
-        holder: snapshot.person.clone(),
-        serial: snapshot.serial.as_str().to_owned(),
-        pin1: StateText {
-            text: credential_label(snapshot.pin1.as_ref(), snapshot.pin1_changed),
-            kind: pin_kind(snapshot.pin1.as_ref()),
-        },
-        pin2: StateText {
-            text: credential_label(snapshot.pin2.as_ref(), snapshot.pin2_changed),
-            kind: pin_kind(snapshot.pin2.as_ref()),
-        },
-        puk: StateText {
-            text: puk_label(snapshot.puk.as_ref()),
-            kind: puk_kind(snapshot.puk.as_ref()),
-        },
-        lengths: snapshot.lengths,
-        pin2_requires_change_before_signing: snapshot.pin2_requires_change_before_signing(),
-        attention: CardAttention::from_snapshot(&snapshot),
-    })
 }
 
 /// Validate UI digit buffers into a runnable job. Runs on the UI

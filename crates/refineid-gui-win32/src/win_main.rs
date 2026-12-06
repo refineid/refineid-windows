@@ -1,271 +1,347 @@
 // Copyright 2026 Petri Koistinen. Licensed under the Apache License, Version 2.0.
-//! Win32 implementation behind the crate root's platform dispatch.
-//! See `main.rs`: this module only compiles for the Windows target.
+//! Native Win32 desktop UI aligned with the macOS `RefineID` design:
+//! one compact window with rounded cards, drag-and-drop document signing
+//! and verification, and an inline PIN Codes / activation view.
 
+use crate::paint::{
+    ARGB_BORDER, ARGB_CANVAS, ARGB_CARD, ARGB_DROP_BORDER, ARGB_NONE, ARGB_SEGMENT_TRACK,
+    BUTTON_RADIUS, ButtonDraw, ButtonStyle, CARD_RADIUS, RGB_CANVAS, RGB_CARD, RGB_ERROR, RGB_INK,
+    RGB_MUTED, RGB_SUCCESS, RGB_TERTIARY, RGB_WARNING, StatusGlyph, draw_button, draw_divider,
+    draw_rounded_rect, draw_status_glyph,
+};
 use crate::{card, identity, pin, version};
 use std::cell::RefCell;
 use std::collections::VecDeque;
+use std::ffi::OsString;
+use std::os::windows::ffi::OsStringExt as _;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use zeroize::Zeroize;
+use zeroize::{Zeroize, Zeroizing};
 
 use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Globalization::GetUserDefaultUILanguage;
 use windows::Win32::Graphics::Gdi::{
-    COLOR_BTNFACE, COLOR_WINDOW, CreateCompatibleBitmap, CreateCompatibleDC, CreateFontIndirectW,
-    CreateFontW, CreateSolidBrush, DEFAULT_CHARSET, DEFAULT_QUALITY, DeleteDC, DeleteObject,
-    FONT_CLIP_PRECISION, FONT_OUTPUT_PRECISION, FillRect, GetDC, GetSysColorBrush, HBITMAP, HBRUSH,
-    HDC, HFONT, HGDIOBJ, ReleaseDC, SelectObject, SetBkColor, SetTextColor,
+    BeginPaint, CreateFontIndirectW, CreateFontW, CreateSolidBrush, DEFAULT_CHARSET,
+    DEFAULT_QUALITY, DeleteObject, EndPaint, FONT_CLIP_PRECISION, FONT_OUTPUT_PRECISION, FillRect,
+    HBRUSH, HDC, HFONT, InvalidateRect, PAINTSTRUCT, SetBkColor, SetTextColor,
 };
-use windows::Win32::Graphics::GdiPlus::{
-    GdipCreateBitmapFromStream, GdipCreateFromHDC, GdipDeleteGraphics, GdipDisposeImage,
-    GdipDrawImageRectI, GdipGetImageDimension, GdipGraphicsClear, GdiplusShutdown, GdiplusStartup,
-    GdiplusStartupInput, GpBitmap, GpGraphics, GpImage,
-};
+use windows::Win32::Graphics::GdiPlus::{GdiplusShutdown, GdiplusStartup, GdiplusStartupInput};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::System::SystemServices::{SS_BITMAP, SS_CENTER};
 use windows::Win32::UI::Controls::Dialogs::{
-    GetOpenFileNameW, OFN_FILEMUSTEXIST, OFN_PATHMUSTEXIST, OPENFILENAMEW,
+    GetOpenFileNameW, OFN_ALLOWMULTISELECT, OFN_EXPLORER, OFN_FILEMUSTEXIST, OFN_PATHMUSTEXIST,
+    OPENFILENAMEW,
 };
 use windows::Win32::UI::Controls::{
-    ICC_BAR_CLASSES, ICC_TAB_CLASSES, INITCOMMONCONTROLSEX, InitCommonControlsEx, NMHDR,
-    TAB_CONTROL_ITEM_STATE, TCIF_TEXT, TCITEMW, TCM_ADJUSTRECT, TCM_GETCURSEL, TCM_INSERTITEMW,
-    TCM_SETCURSEL, TCN_SELCHANGE,
+    DRAWITEMSTRUCT, EM_SETPASSWORDCHAR, ICC_STANDARD_CLASSES, INITCOMMONCONTROLSEX,
+    InitCommonControlsEx, ODS_DISABLED, ODS_SELECTED,
 };
-use windows::Win32::UI::Shell::SHCreateMemStream;
+use windows::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, SetFocus};
+use windows::Win32::UI::Shell::{
+    DefSubclassProc, DragAcceptFiles, DragFinish, DragQueryFileW, HDROP, RemoveWindowSubclass,
+    SetWindowSubclass,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
-    BN_CLICKED, BS_PUSHBUTTON, CB_ADDSTRING, CB_GETCURSEL, CB_SETCURSEL, CBN_SELCHANGE,
-    CBS_DROPDOWNLIST, CW_USEDEFAULT, CreateWindowExW, DefWindowProcW, DestroyWindow,
-    DispatchMessageW, ES_AUTOVSCROLL, ES_MULTILINE, ES_PASSWORD, ES_READONLY, GetClientRect,
-    GetMessageW, HICON, HMENU, IDC_ARROW, IDYES, IMAGE_BITMAP, IsWindow, LB_ADDSTRING,
-    LB_GETCURSEL, LB_GETTEXT, LB_GETTEXTLEN, LB_RESETCONTENT, LBN_SELCHANGE, LBS_NOTIFY,
-    LoadCursorW, MB_ICONINFORMATION, MB_ICONQUESTION, MB_ICONWARNING, MB_OK, MB_YESNO, MSG,
-    MessageBoxW, MoveWindow, NONCLIENTMETRICSW, PostQuitMessage, RegisterClassW, SBS_SIZEGRIP,
-    SPI_GETNONCLIENTMETRICS, STM_SETIMAGE, SW_HIDE, SW_SHOW, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
-    SendMessageW, SetTimer, ShowWindow, SystemParametersInfoW, TranslateMessage, WINDOW_EX_STYLE,
-    WINDOW_STYLE, WM_COMMAND, WM_CREATE, WM_CTLCOLOREDIT, WM_CTLCOLORSTATIC, WM_DESTROY,
-    WM_ERASEBKGND, WM_GETTEXT, WM_GETTEXTLENGTH, WM_NOTIFY, WM_SETFONT, WM_SETTEXT, WM_SIZE,
-    WM_TIMER, WNDCLASS_STYLES, WNDCLASSW, WS_BORDER, WS_CHILD, WS_CLIPSIBLINGS,
-    WS_OVERLAPPEDWINDOW, WS_VISIBLE, WS_VSCROLL,
+    BN_CLICKED, BS_OWNERDRAW, CB_ADDSTRING, CB_GETCURSEL, CB_RESETCONTENT, CB_SETCURSEL,
+    CBN_SELCHANGE, CBS_DROPDOWNLIST, CW_USEDEFAULT, CreateWindowExW, DefWindowProcW, DestroyWindow,
+    DispatchMessageW, ES_AUTOHSCROLL, ES_AUTOVSCROLL, ES_MULTILINE, ES_PASSWORD, ES_READONLY,
+    GetClientRect, GetMessageW, HICON, HMENU, IDC_ARROW, IsWindow, LoadCursorW, MINMAXINFO, MSG,
+    MoveWindow, NONCLIENTMETRICSW, PostQuitMessage, RegisterClassW, SPI_GETNONCLIENTMETRICS,
+    SW_HIDE, SW_SHOW, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SendMessageW, SetTimer, ShowWindow,
+    SystemParametersInfoW, TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE, WM_COMMAND, WM_COPY,
+    WM_CREATE, WM_CTLCOLOREDIT, WM_CTLCOLORSTATIC, WM_CUT, WM_DESTROY, WM_DRAWITEM, WM_DROPFILES,
+    WM_ERASEBKGND, WM_GETMINMAXINFO, WM_GETTEXT, WM_GETTEXTLENGTH, WM_NCDESTROY, WM_PAINT,
+    WM_SETFONT, WM_SETTEXT, WM_SIZE, WM_TIMER, WNDCLASS_STYLES, WNDCLASSW, WS_BORDER, WS_CHILD,
+    WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_OVERLAPPEDWINDOW, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
 };
 use windows::core::{HSTRING, PCWSTR, PWSTR, w};
 
 use refineid_auth::{CardPinLengths, PinReferenceScheme};
 use refineid_card_manager_core::card_pin::PIN2_CHANGE_NOTICE;
 use refineid_doc_sign::document::Format;
-use refineid_doc_sign::identity::CommonName;
 use refineid_doc_sign::pades::StampLanguage;
 use refineid_doc_sign::pin::PinBytes;
 use refineid_doc_sign::service::SignReport;
 use refineid_pkcs15::TokenSerial;
-use refineid_rapp_core::engine::{PairingError, PairingSearchError, Requester, RequesterConfig};
-use refineid_rapp_core::ids::PairId;
-use refineid_rapp_core::limits::OFFER_TTL_MS;
-use refineid_rapp_core::offer::normalize_pairing_code;
-use refineid_rapp_core::store::{PairingRecord, PairingState, PairingStore as _, forget_pairing};
-use refineid_rapp_core::stream::{PairingServices, deliver_backlog_notices};
-use refineid_windows_credential_store::ProtectedPairingStore;
 use refineid_windows_doc_sign::phone::{SigningSource, current_source};
 use refineid_windows_doc_sign::sign::{
     DocumentSignError, DocumentSignRequest, ReaderSignError, sign,
 };
 use refineid_windows_doc_sign::verify::{render, verify_file};
-use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
 
-const TIMER_REFRESH: usize = 1;
-const REFRESH_MS: u32 = 2000;
-const ATR_POLL_MS: u128 = 30_000;
-/// One DNS-SD browse round of the pairing search.
-const PAIRING_BROWSE_WINDOW: Duration = Duration::from_millis(600);
-/// How long one browse of a revocation backlog round listens for the phone.
-const FORGET_BROWSE_WINDOW: Duration = Duration::from_millis(1_500);
-/// How long a pairing connection waits for each message from the phone.
-const PAIRING_RECEIVE_DEADLINE: Duration = Duration::from_secs(10);
+// Timers and cadence.
+const TIMER_POLL: usize = 1;
+const POLL_INTERVAL_MS: u32 = 250;
+const READER_SCAN_TICKS: u32 = 6;
+const SAVED_BANNER_TICKS: u32 = 20;
 
-const IDC_TAB: u16 = 10;
-const IDC_STATUSBAR: u16 = 11;
-const IDC_READERS: u16 = 101;
-const IDC_REFRESH: u16 = 102;
-const IDC_SVERSION: u16 = 103;
-const IDC_IREAD: u16 = 111;
-const IDC_ICAN: u16 = 113;
-const IDC_IPHOTO: u16 = 114;
-const IDC_ICANLABEL: u16 = 115;
-const IDC_PMODE: u16 = 122;
-const IDC_PLAB1: u16 = 123;
-const IDC_PF1: u16 = 128;
-const IDC_PEXEC: u16 = 133;
-const IDC_PRESULT: u16 = 134;
-const IDC_PREFRESH: u16 = 135;
+// Window geometry and spacing constants.
+const INITIAL_WINDOW_W: i32 = 480;
+const INITIAL_WINDOW_H: i32 = 580;
+const MIN_WINDOW_W: i32 = 420;
+const MIN_WINDOW_H: i32 = 520;
+const SECRET_EDIT_SUBCLASS_ID: usize = 1;
+const OUTER_PAD: i32 = 20;
+const SECTION_GAP: i32 = 10;
+const INNER_PAD: i32 = 12;
+const CARD_PAD_X: i32 = 14;
+const CARD_PAD_Y: i32 = 10;
+const TOP_ROW_H: i32 = 46;
+const TOP_ROW_GAP: i32 = 6;
+const GLYPH_SIZE: i32 = 22;
+const GLYPH_GAP: i32 = 10;
+const READER_COMBO_W: i32 = 150;
+const READER_COMBO_H: i32 = 26;
+const READER_COMBO_DROP_H: i32 = 160;
+const OK_BTN_W: i32 = 56;
+const OK_BTN_H: i32 = 28;
+const NOTICE_CARD_H: i32 = 42;
+const DROP_EMPTY_H: i32 = 128;
+const DROP_PILE_MIN_H: i32 = 120;
+const DROP_PILE_MAX_H: i32 = 180;
+const DROP_INNER_INSET: i32 = 10;
+const DROP_PROMPT_H: i32 = 22;
+const DROP_BTN_W: i32 = 96;
+const DROP_BTN_H: i32 = 30;
+const PILE_ACTION_BTN_W: i32 = 76;
+const PILE_ACTION_BTN_H: i32 = 28;
+const PILE_BTN_GAP: i32 = 8;
+const PILE_FOOTER_H: i32 = 40;
+const SIGN_CFG_BASE_H: i32 = 68;
+const SIGN_CFG_FORMAT_EXTRA_H: i32 = 40;
+const SEGMENT_TRACK_H: i32 = 30;
+const SEGMENT_INSET: i32 = 3;
+const SEGMENT_GAP: i32 = 4;
+const FIELD_LABEL_H: i32 = 18;
+const FIELD_INPUT_H: i32 = 26;
+const FIELD_ROW_STEP: i32 = 52;
+const EYE_BTN_W: i32 = 28;
+const EYE_BTN_GAP: i32 = 6;
+const ACTION_BAR_H: i32 = 34;
+const ACTION_BTN_W: i32 = 104;
+const ACTION_BTN_GAP: i32 = 10;
+const VERIFY_CARD_H: i32 = 150;
+const VERIFY_DONE_W: i32 = 72;
+const VERIFY_DONE_H: i32 = 26;
+const FOOTER_H: i32 = 18;
+const PIN_HEADER_H: i32 = 34;
+const BACK_BTN_W: i32 = 76;
+const BACK_BTN_H: i32 = 30;
+const PIN_RECOVERY_H: i32 = 44;
+const PIN_SUBMIT_W: i32 = 180;
+const PIN_SUBMIT_H: i32 = 32;
+const PIN_RESULT_H: i32 = 34;
+const PIN_ATTEMPTS_H: i32 = 20;
+const HALF_DIVISOR: i32 = 2;
 
-const TABS: [&str; 5] = ["Status", "Identity", "PIN", "Document", "Remote"];
-const STATUSBAR_HEIGHT: i32 = 24;
-const PIN_TAB_INDEX: usize = 2;
-const DOC_TAB_INDEX: usize = 3;
+// Font metrics and Win32 message bit constants.
+const FONT_BODY_HEIGHT: i32 = -13;
+const FONT_TITLE_HEIGHT: i32 = -15;
+const FONT_CAPTION_HEIGHT: i32 = -11;
+const FONT_WEIGHT_REGULAR: i32 = 400;
+const FONT_WEIGHT_SEMIBOLD: i32 = 600;
+const HIWORD_SHIFT: usize = 16;
+const BULLET_PASSWORD_CHAR: usize = 0x2022;
+const OPEN_FILE_BUFFER_LEN: usize = 8192;
+const OPEN_FILE_FILTER: &str = "All files (*.*)\0*.*\0PDF documents (*.pdf)\0*.pdf\0ASiC-E containers (*.asice;*.bdoc)\0*.asice;*.bdoc\0";
+const QUERY_DROP_COUNT_SENTINEL: u32 = u32::MAX;
+const PIN_FIELD_SLOTS: usize = 5;
+const PIN_TAB_SLOTS: usize = 4;
 const PIN_MODE_CHANGE_PIN1: usize = 0;
 const PIN_MODE_CHANGE_PIN2: usize = 1;
-const PIN_MODE_UNBLOCK_PIN1: usize = 2;
-const PIN_MODE_UNBLOCK_PIN2: usize = 3;
+const PIN_MODE_RESET_PIN1: usize = 2;
+const PIN_MODE_RESET_PIN2: usize = 3;
 const PIN_MODE_ACTIVATE: usize = 4;
-const DOC_NOTICE_X: i32 = 230;
-const DOC_NOTICE_Y: i32 = 166;
-const DOC_NOTICE_WIDTH: i32 = 330;
-const DOC_NOTICE_HEIGHT: i32 = 24;
-const DOC_OPEN_PINS_X: i32 = 70;
-const DOC_OPEN_PINS_Y: i32 = 162;
-const DOC_OPEN_PINS_WIDTH: i32 = 150;
-const DOC_OPEN_PINS_HEIGHT: i32 = 30;
+const PRIMARY_LANG_MASK: u16 = 0x03FF;
+const LANG_FINNISH: u16 = 0x0B;
+const LANG_SWEDISH: u16 = 0x1D;
+const LANG_ESTONIAN: u16 = 0x25;
+const SS_CENTER_STYLE: u32 = 0x0001;
+const SS_CENTERIMAGE_STYLE: u32 = 0x0200;
+const SS_NOTIFY_STYLE: u32 = 0x0100;
 
-// macOS-aligned clean desktop surface palette (Win32 COLORREF: B-G-R bytes).
-const BG_PAGE: u32 = 0x00F7_F5F5; // #F5F5F7 neutral surface
-const INK: u32 = 0x001F_1D1D; // #1D1D1F primary text
-const GRAY: u32 = 0x0073_6E6E; // #6E6E73 secondary text
-const PRIMARY: u32 = 0x00D4_7800; // #0078D4 accent blue
-const SUCCESS: u32 = 0x0047_8416; // #168447 status green
-const WARNING: u32 = 0x0006_77D9; // #D97706 orange PIN 2 notice
-const ERROR: u32 = 0x001C_2BC4; // #C42B1C critical red
-const WHITE: u32 = 0x00FF_FFFF;
+// Control IDs.
+const IDC_STATUS_TEXT: u16 = 101;
+const IDC_READER_COMBO: u16 = 102;
+const IDC_STATUS_OK: u16 = 103;
+const IDC_PIN_CODES_BTN: u16 = 104;
+const IDC_PIN2_NOTICE: u16 = 105;
+const IDC_DROP_PROMPT: u16 = 106;
+const IDC_CHOOSE_DOCS: u16 = 107;
+const IDC_DOC_LIST: u16 = 108;
+const IDC_ADD_DOCS: u16 = 109;
+const IDC_CLEAR_DOCS: u16 = 110;
+const IDC_FMT_PDF: u16 = 111;
+const IDC_FMT_ASICE: u16 = 112;
+const IDC_SIGN_PIN_LABEL: u16 = 113;
+const IDC_SIGN_PIN_EDIT: u16 = 114;
+const IDC_SIGN_PIN_EYE: u16 = 115;
+const IDC_VERIFY_BTN: u16 = 116;
+const IDC_SIGN_BTN: u16 = 117;
+const IDC_VERIFY_TEXT: u16 = 118;
+const IDC_VERIFY_DONE: u16 = 119;
+const IDC_FOOTER_VERSION: u16 = 120;
 
-const IDC_HEAD: u16 = 400;
-const IDC_SUBHEAD: u16 = 410;
-const IDC_IROW: u16 = 500;
-const IDC_ILABEL: u16 = 520;
-const IDC_ISTATUS: u16 = 540;
-const IDC_PHOTO: u16 = 541;
-const IDC_PHOTOCAP: u16 = 542;
-const IDC_PROW: u16 = 550;
-const IDC_PROWLAB: u16 = 560;
-const IDC_PSTATUSMSG: u16 = 570;
-const IDC_DROWLAB: u16 = 571;
-const IDC_DROW: u16 = 573;
-const IDC_DBROWSE: u16 = 601;
-const IDC_DSIGN: u16 = 602;
-const IDC_DFILE: u16 = 603;
-const IDC_DFORMAT: u16 = 604;
-const IDC_DPIN: u16 = 606;
-const IDC_DREASON: u16 = 607;
-const IDC_DRESULT: u16 = 608;
-const IDC_VBROWSE: u16 = 609;
-const IDC_VFILE: u16 = 610;
-const IDC_VVERIFY: u16 = 611;
-const IDC_VRESULT: u16 = 612;
-const IDC_DFILELBL: u16 = 613;
-const IDC_DFORMATLBL: u16 = 614;
-const IDC_DPINLBL: u16 = 616;
-const IDC_DREASONLBL: u16 = 617;
-const IDC_VFILELBL: u16 = 618;
-const IDC_VHEAD: u16 = 619;
-const IDC_DNOTICE: u16 = 620;
-const IDC_DOPENPINS: u16 = 621;
-const IDC_RGEN: u16 = 701;
-const IDC_RSTOP: u16 = 702;
-const IDC_RCODE: u16 = 703;
-const IDC_RSTATUS: u16 = 704;
-const IDC_RHOWTO: u16 = 705;
-const IDC_RDEVICES: u16 = 706;
-const IDC_RREMOVE: u16 = 707;
-const IDC_RREFRESH: u16 = 708;
-const IDC_RCODELBL: u16 = 709;
-const IDC_RDEVICESLBL: u16 = 711;
-const IDC_RHINT: u16 = 712;
+const IDC_PIN_BACK: u16 = 201;
+const IDC_PIN_TITLE: u16 = 202;
+const IDC_PIN_NOTICE: u16 = 203;
+const IDC_PIN_TAB_BASE: u16 = 210;
+const IDC_PIN_LABEL_BASE: u16 = 220;
+const IDC_PIN_EDIT_BASE: u16 = 230;
+const IDC_PIN_EYE_BASE: u16 = 240;
+const IDC_PIN_SUBMIT: u16 = 250;
+const IDC_PIN_RESULT: u16 = 251;
+const IDC_PIN_ATTEMPTS: u16 = 252;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ActiveView {
+    Main,
+    PinCodes,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SignChoice {
+    Pdf,
+    AsicE,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ActivationRole {
+    Normal,
+    CitizenActivation,
+    OrganizationActivation,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SecretVisibility {
+    Hidden,
+    Revealed,
+}
+
+impl SecretVisibility {
+    const fn toggle(self) -> Self {
+        match self {
+            Self::Hidden => Self::Revealed,
+            Self::Revealed => Self::Hidden,
+        }
+    }
+
+    const fn is_revealed(self) -> bool {
+        matches!(self, Self::Revealed)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum TransientStatus {
+    None,
+    Busy(String),
+    Saved { text: String, ticks_left: u32 },
+    Error(String),
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+struct PaintLayout {
+    status_card: RECT,
+    status_glyph: RECT,
+    notice_card: Option<RECT>,
+    drop_card: Option<RECT>,
+    drop_inner_dashed: Option<RECT>,
+    drop_divider_y: Option<i32>,
+    sign_cfg_card: Option<RECT>,
+    format_track: Option<RECT>,
+    verify_card: Option<RECT>,
+    pin_notice_card: Option<RECT>,
+    pin_tabs_track: Option<RECT>,
+    pin_form_card: Option<RECT>,
+}
+
+struct MainControls {
+    status_text: HWND,
+    reader_combo: HWND,
+    status_ok_btn: HWND,
+    pin_codes_btn: HWND,
+    pin2_notice_text: HWND,
+    drop_prompt: HWND,
+    choose_docs_btn: HWND,
+    doc_list: HWND,
+    add_docs_btn: HWND,
+    clear_docs_btn: HWND,
+    fmt_pdf_btn: HWND,
+    fmt_asice_btn: HWND,
+    sign_pin_label: HWND,
+    sign_pin_edit: HWND,
+    sign_pin_eye: HWND,
+    verify_btn: HWND,
+    sign_btn: HWND,
+    verify_text: HWND,
+    verify_done_btn: HWND,
+    footer_version: HWND,
+}
+
+struct PinControls {
+    back_btn: HWND,
+    title: HWND,
+    notice: HWND,
+    tab_btns: [HWND; PIN_TAB_SLOTS],
+    labels: [HWND; PIN_FIELD_SLOTS],
+    edits: [HWND; PIN_FIELD_SLOTS],
+    eyes: [HWND; PIN_FIELD_SLOTS],
+    submit_btn: HWND,
+    result_label: HWND,
+    attempts_label: HWND,
+}
+
+struct CardState {
+    readers: Vec<String>,
+    selected_reader: Option<String>,
+    holder_name: Option<String>,
+    active_serial: Option<String>,
+    pin_lengths: Option<CardPinLengths>,
+    activation: ActivationRole,
+    pin2_requires_change: bool,
+    phone_signer_available: bool,
+    attention: identity::CardAttention,
+    attempts_footer: Option<(String, bool)>,
+    auto_opened_for_serial: Option<String>,
+}
 
 struct AppState {
     main: HWND,
-    tabs: HWND,
-    statusbar: HWND,
-    pages: [HWND; 5],
-    readers: HWND,
-    detail_reader: HWND,
-    detail_atr: HWND,
-    identity_rows: [HWND; IDENTITY_ROW_LABELS.len()],
-    identity_status: HWND,
-    photo: HWND,
-    photo_caption: HWND,
-    photo_hbmp: HBITMAP,
-    identity_can: HWND,
-    card_busy: bool,
-    pin_rows: [HWND; 5],
-    pin_status_msg: HWND,
-    pin_mode: HWND,
-    pin_labels: [HWND; 5],
-    pin_fields: [HWND; 5],
-    pin_result: HWND,
-    pin_result_ok: Option<bool>,
-    /// The lengths the card on the PIN page accepts, from its last status
-    /// read.
-    pin_lengths: Option<CardPinLengths>,
-    /// Card serial bound to the last PIN status or identity inspection.
-    active_serial: Option<String>,
-    /// Reader bound to the last card inspection.
-    active_reader: Option<String>,
-    /// Whether the inspected local card requires changing initial PIN 2 before signing.
-    pin2_requires_change: bool,
-    /// Attention/recovery state for the inspected local card.
-    card_attention: identity::CardAttention,
-    /// Last card serial + attention tuple for which the PIN mode was auto-selected,
-    /// so periodic refreshes never override a user's explicit mode choice.
-    last_pin_attention: Option<(String, identity::CardAttention, bool)>,
-    doc_file: HWND,
-    doc_format: HWND,
-    doc_pin: HWND,
-    doc_reason: HWND,
-    doc_sign_btn: HWND,
-    doc_open_pins_btn: HWND,
-    doc_notice: HWND,
-    doc_result: HWND,
-    verify_file: HWND,
-    verify_result: HWND,
-    remote_code: HWND,
-    remote_status: HWND,
-    remote_devices: HWND,
-    pair_cancel: Option<Arc<AtomicBool>>,
-    tints: Vec<(HWND, u32)>,
-    bg_brush: HBRUSH,
     gdiplus: usize,
-    // Owned for process lifetime; controls keep using the GDI objects.
-    font: HFONT,
+    canvas_brush: HBRUSH,
+    card_brush: HBRUSH,
+    font_body: HFONT,
+    font_semibold: HFONT,
     font_title: HFONT,
-    font_mono: HFONT,
-    last_readers: Vec<String>,
-    last_detail_for: Option<String>,
-    last_atr_poll_ms: u128,
+    font_caption: HFONT,
+    view: ActiveView,
+    transient: TransientStatus,
+    poll_ticks: u32,
+    card_busy: bool,
+    card: CardState,
+    queued_files: Vec<PathBuf>,
+    sign_choice: SignChoice,
+    sign_pin_vis: SecretVisibility,
+    verify_report: Option<String>,
+    pin_mode: usize,
+    pin_vis: [SecretVisibility; PIN_FIELD_SLOTS],
+    pin_result_text: String,
+    pin_result_ok: Option<bool>,
+    main_ctls: MainControls,
+    pin_ctls: PinControls,
+    paint_layout: PaintLayout,
 }
 
-// Main-thread-only state. Window procedures always run on the thread
-// that created the window, so thread-local storage is sufficient and
-// no handle ever crosses threads. Every access snapshots owned data
-// out and drops the borrow before any `SendMessageW` or card I/O, so
-// re-entrant notifications can never observe a held borrow.
 thread_local! {
     static STATE: RefCell<Option<AppState>> = const { RefCell::new(None) };
 }
 
-// One-shot worker results posted by card threads and picked up by
-// the refresh timer. Views are owned `String`s, hence `Send`, and
-// carry display text only, never secrets; neither side ever holds
-// this lock together with the `STATE` borrow. At most one worker
-// runs at a time (guarded by `card_busy` on the main thread), so
-// the slot never collides.
 enum InboxItem {
-    Identity(Result<identity::IdentityView, String>),
-    IdentityPhoto(
-        Result<
-            (
-                identity::IdentityView,
-                Result<identity::PhotoOutcome, String>,
-            ),
-            String,
-        >,
-    ),
-    PinStatus(Result<pin::PinStatusView, String>),
-    PinOp(String, bool),
-    DocSign(String),
-    DocVerify(String),
-    PairStatus(String),
-    PairDone(String, bool),
+    CardInspected(String, Result<Box<identity::IdentityView>, String>),
+    PinDone(Result<String, String>),
+    SignDone(Vec<PathBuf>, Result<String, String>),
+    VerifyDone(Result<String, String>),
 }
+
 static INBOX: Mutex<VecDeque<InboxItem>> = Mutex::new(VecDeque::new());
 
 fn inbox_post(item: InboxItem) {
@@ -282,56 +358,7 @@ fn inbox_take() -> Option<InboxItem> {
         .pop_front()
 }
 
-/// Build the full window tree invisibly and tear it down again.
-/// Proves every control, font, and brush constructs without a
-/// visible desktop (SSH sessions cannot show windows).
-fn probe_ui() {
-    match create_main_window() {
-        Ok(window) => {
-            let _ = unsafe { DestroyWindow(window) };
-            println!("UI-PROBE-OK");
-        }
-        Err(error) => println!("UI-PROBE-FAIL\n{error}"),
-    }
-}
-
-/// Register classes and create the main window (which builds the
-/// whole control tree in `WM_CREATE`). Shared by `run` and the
-/// headless `--ui-probe`.
-fn create_main_window() -> windows::core::Result<HWND> {
-    let class_size = u32::try_from(size_of::<INITCOMMONCONTROLSEX>()).unwrap_or(u32::MAX);
-    let classes = INITCOMMONCONTROLSEX {
-        dwSize: class_size,
-        dwICC: ICC_TAB_CLASSES | ICC_BAR_CLASSES,
-    };
-    let _ = unsafe { InitCommonControlsEx(&raw const classes) };
-
-    let instance = unsafe { GetModuleHandleW(PCWSTR::null()) }
-        .map_or(HINSTANCE(std::ptr::null_mut()), |module| {
-            HINSTANCE(module.0)
-        });
-    register_class(instance, w!("RefineIDWinGui"), Some(wndproc))?;
-    register_class(instance, w!("RefineIDWinGuiPage"), Some(page_proc))?;
-
-    let title = HSTRING::from(version::build_label());
-    unsafe {
-        CreateWindowExW(
-            WINDOW_EX_STYLE::default(),
-            w!("RefineIDWinGui"),
-            &title,
-            WS_OVERLAPPEDWINDOW | WS_VISIBLE,
-            CW_USEDEFAULT,
-            CW_USEDEFAULT,
-            860,
-            620,
-            None,
-            None,
-            Some(instance),
-            None,
-        )
-    }
-}
-
+/// Run the desktop GUI or one of its headless diagnostic probes.
 pub fn run() {
     identity::remove_photo_leftovers(&std::env::temp_dir());
     if std::env::args().any(|arg| arg == "--smoke") {
@@ -347,7 +374,6 @@ pub fn run() {
         return;
     }
     if create_main_window().is_err() {
-        warn("Could not create the main window.");
         return;
     }
     let mut message = MSG {
@@ -364,26 +390,61 @@ pub fn run() {
     }
 }
 
-/// Development test hook: the CAN a debug build takes from the
-/// `REFINEID_TEST_CAN` environment variable. The value is never logged.
+fn probe_ui() {
+    match create_main_window() {
+        Ok(window) => {
+            let _ = unsafe { DestroyWindow(window) };
+            println!("UI-PROBE-OK");
+        }
+        Err(error) => println!("UI-PROBE-FAIL\n{error}"),
+    }
+}
+
+fn create_main_window() -> windows::core::Result<HWND> {
+    let class_size = u32::try_from(size_of::<INITCOMMONCONTROLSEX>()).unwrap_or(u32::MAX);
+    let classes = INITCOMMONCONTROLSEX {
+        dwSize: class_size,
+        dwICC: ICC_STANDARD_CLASSES,
+    };
+    let _ = unsafe { InitCommonControlsEx(&raw const classes) };
+
+    let instance = unsafe { GetModuleHandleW(PCWSTR::null()) }
+        .map_or(HINSTANCE(std::ptr::null_mut()), |module| {
+            HINSTANCE(module.0)
+        });
+    register_class(instance, w!("RefineIDWinGui"), Some(wndproc))?;
+
+    let title = HSTRING::from("RefineID");
+    unsafe {
+        CreateWindowExW(
+            WINDOW_EX_STYLE::default(),
+            w!("RefineIDWinGui"),
+            &title,
+            WS_OVERLAPPEDWINDOW | WS_VISIBLE | WS_CLIPCHILDREN,
+            CW_USEDEFAULT,
+            CW_USEDEFAULT,
+            INITIAL_WINDOW_W,
+            INITIAL_WINDOW_H,
+            None,
+            None,
+            Some(instance),
+            None,
+        )
+    }
+}
+
 #[cfg(debug_assertions)]
 fn test_can() -> Option<String> {
     std::env::var("REFINEID_TEST_CAN").ok()
 }
 
-/// A release build has no CAN test hook: it never reads the CAN from the
-/// environment.
 #[cfg(not(debug_assertions))]
 const fn test_can() -> Option<String> {
     None
 }
 
-/// Headless self-check for SSH sessions, where the GUI would land
-/// in invisible session 0: read the card panel and print it.
-/// Read-only; no credential-bearing command is sent.
 fn smoke() {
-    let reader = identity::first_present_reader();
-    let Some(reader) = reader else {
+    let Some(reader) = identity::first_present_reader() else {
         println!("SMOKE-NO-CARD");
         return;
     };
@@ -398,9 +459,6 @@ fn smoke() {
     }
 }
 
-/// Headless validation self-check: exercise `pin::prepare` with
-/// synthetic buffers (good and bad) and report PASS/FAIL per case.
-/// `prepare` never touches the card, so this burns no retries.
 fn smoke_selftest() {
     let cases: &[(usize, &[&[u8]], bool)] = &[
         (PIN_MODE_CHANGE_PIN1, &[b"1234", b"5678", b"5678"], true),
@@ -417,19 +475,11 @@ fn smoke_selftest() {
             &[b"1234", b"654321", b"654321"],
             false,
         ),
+        (PIN_MODE_RESET_PIN1, &[b"12345678", b"1111", b"1111"], true),
+        (PIN_MODE_RESET_PIN1, &[b"1234567", b"1111", b"1111"], false),
+        (PIN_MODE_RESET_PIN1, &[b"1234", b"1111", b"1111"], false),
         (
-            PIN_MODE_UNBLOCK_PIN1,
-            &[b"12345678", b"1111", b"1111"],
-            true,
-        ),
-        (
-            PIN_MODE_UNBLOCK_PIN1,
-            &[b"1234567", b"1111", b"1111"],
-            false,
-        ),
-        (PIN_MODE_UNBLOCK_PIN1, &[b"1234", b"1111", b"1111"], false),
-        (
-            PIN_MODE_UNBLOCK_PIN2,
+            PIN_MODE_RESET_PIN2,
             &[b"12345678", b"222222", b"222222"],
             true,
         ),
@@ -456,7 +506,7 @@ fn smoke_selftest() {
         (PIN_MODE_CHANGE_PIN2, &[b"12345", b"54321", b"54321"], true),
         (PIN_MODE_CHANGE_PIN2, &[b"1234", b"54321", b"54321"], false),
     ];
-    let mut failures = 0;
+    let mut failures = 0usize;
     for (index, (mode, fields, want_ok)) in cases.iter().enumerate() {
         let buffers: Vec<Vec<u8>> = fields.iter().map(|field| field.to_vec()).collect();
         let got_ok = pin::prepare(*mode, buffers, &lengths).is_ok();
@@ -482,12 +532,14 @@ fn smoke_selftest() {
             if pass { "PASS" } else { "FAIL" }
         );
     }
-    let verdict = if failures == 0 {
-        "SELFTEST-ALL-PASS"
-    } else {
-        "SELFTEST-FAILURES"
-    };
-    println!("{verdict}");
+    println!(
+        "{}",
+        if failures == 0 {
+            "SELFTEST-ALL-PASS"
+        } else {
+            "SELFTEST-FAILURES"
+        }
+    );
 }
 
 type WindowProc = unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT;
@@ -499,18 +551,19 @@ fn register_class(
 ) -> windows::core::Result<()> {
     let cursor = unsafe { LoadCursorW(None, IDC_ARROW) }?;
     let class = WNDCLASSW {
-        style: WNDCLASS_STYLES(0),
+        style: WNDCLASS_STYLES::default(),
         lpfnWndProc: proc,
         cbClsExtra: 0,
         cbWndExtra: 0,
         hInstance: instance,
         hIcon: HICON(std::ptr::null_mut()),
         hCursor: cursor,
-        hbrBackground: unsafe { GetSysColorBrush(COLOR_BTNFACE) },
+        hbrBackground: HBRUSH(std::ptr::null_mut()),
         lpszMenuName: PCWSTR::null(),
         lpszClassName: name,
     };
-    if unsafe { RegisterClassW(&raw const class) } == 0 {
+    let atom = unsafe { RegisterClassW(&raw const class) };
+    if atom == 0 {
         return Err(windows::core::Error::from_thread());
     }
     Ok(())
@@ -525,74 +578,54 @@ unsafe extern "system" fn wndproc(
     match message {
         WM_CREATE => {
             if on_create(hwnd).is_err() {
-                warn("Could not build the main window.");
+                return LRESULT(-1);
+            }
+            LRESULT(0)
+        }
+        WM_GETMINMAXINFO => {
+            if lparam.0 != 0 {
+                let info = unsafe { &mut *(lparam.0 as *mut MINMAXINFO) };
+                info.ptMinTrackSize.x = MIN_WINDOW_W;
+                info.ptMinTrackSize.y = MIN_WINDOW_H;
             }
             LRESULT(0)
         }
         WM_SIZE => {
-            layout();
+            relayout();
+            LRESULT(0)
+        }
+        WM_ERASEBKGND => LRESULT(1),
+        WM_PAINT => {
+            on_paint(hwnd);
+            LRESULT(0)
+        }
+        WM_DRAWITEM => {
+            if lparam.0 != 0 {
+                let dis = unsafe { &*(lparam.0 as *const DRAWITEMSTRUCT) };
+                on_draw_item(dis);
+            }
+            LRESULT(1)
+        }
+        WM_CTLCOLORSTATIC | WM_CTLCOLOREDIT => on_ctl_color(message, wparam, lparam),
+        WM_DROPFILES => {
+            on_drop_files(HDROP(wparam.0 as *mut core::ffi::c_void));
             LRESULT(0)
         }
         WM_COMMAND => {
-            let id = low_word(wparam.0);
-            let code = command_code(wparam.0);
-            if lparam.0 != 0 && code == BN_CLICKED && id == IDC_REFRESH {
-                refresh_readers(true);
-            } else if lparam.0 != 0 && code == BN_CLICKED && id == IDC_IREAD {
-                start_identity_read();
-            } else if lparam.0 != 0 && code == BN_CLICKED && id == IDC_IPHOTO {
-                start_photo_read();
-            } else if lparam.0 != 0 && code == BN_CLICKED && id == IDC_PREFRESH {
-                start_pin_status();
-            } else if lparam.0 != 0 && code == BN_CLICKED && id == IDC_PEXEC {
-                start_pin_execute();
-            } else if lparam.0 != 0 && code == BN_CLICKED && id == IDC_DBROWSE {
-                browse_for_file(IDC_DFILE);
-            } else if lparam.0 != 0 && code == BN_CLICKED && id == IDC_DSIGN {
-                start_doc_sign();
-            } else if lparam.0 != 0 && code == BN_CLICKED && id == IDC_DOPENPINS {
-                open_pin_codes_for_pin2();
-            } else if lparam.0 != 0 && code == BN_CLICKED && id == IDC_VBROWSE {
-                browse_for_file(IDC_VFILE);
-            } else if lparam.0 != 0 && code == BN_CLICKED && id == IDC_VVERIFY {
-                start_doc_verify();
-            } else if lparam.0 != 0 && code == BN_CLICKED && id == IDC_RGEN {
-                start_pairing();
-            } else if lparam.0 != 0 && code == BN_CLICKED && id == IDC_RSTOP {
-                stop_pairing();
-            } else if lparam.0 != 0 && code == BN_CLICKED && id == IDC_RREMOVE {
-                remove_remote_device();
-            } else if lparam.0 != 0 && code == BN_CLICKED && id == IDC_RREFRESH {
-                refresh_remote_devices();
-            } else if lparam.0 != 0 && code == CBN_SELCHANGE && id == IDC_PMODE {
-                pin_mode_changed();
-            } else if lparam.0 != 0 && code == LBN_SELCHANGE && id == IDC_READERS {
-                refresh_readers(false);
-            }
-            LRESULT(0)
-        }
-        WM_NOTIFY => {
-            if lparam.0 != 0 {
-                let header = unsafe { &*(lparam.0 as *const NMHDR) };
-                if header.code == TCN_SELCHANGE {
-                    let index = current_tab();
-                    select_page(index);
-                    if index == PIN_TAB_INDEX {
-                        start_pin_status();
-                    } else if index == DOC_TAB_INDEX {
-                        start_identity_read();
-                    }
-                }
-            }
+            let id = u16::try_from(wparam.0 & usize::from(u16::MAX)).unwrap_or(0);
+            let code =
+                u32::try_from((wparam.0 >> HIWORD_SHIFT) & usize::from(u16::MAX)).unwrap_or(0);
+            on_command(id, code);
             LRESULT(0)
         }
         WM_TIMER => {
-            refresh_readers(false);
-            poll_inbox();
+            if wparam.0 == TIMER_POLL {
+                on_timer_tick();
+            }
             LRESULT(0)
         }
         WM_DESTROY => {
-            destroy_graphics();
+            destroy_resources();
             unsafe { PostQuitMessage(0) };
             LRESULT(0)
         }
@@ -600,1865 +633,1378 @@ unsafe extern "system" fn wndproc(
     }
 }
 
-/// Page windows paint the brand background, tint their controls,
-/// and forward control notifications to the main window, which owns
-/// all behavior. Holds no borrow across GDI calls or forwarding.
-unsafe extern "system" fn page_proc(
-    hwnd: HWND,
-    message: u32,
-    wparam: WPARAM,
-    lparam: LPARAM,
-) -> LRESULT {
-    match message {
-        WM_COMMAND | WM_NOTIFY => {
-            let main = STATE.with(|cell| cell.borrow().as_ref().map(|state| state.main));
-            main.map_or_else(
-                || unsafe { DefWindowProcW(hwnd, message, wparam, lparam) },
-                |target| unsafe { SendMessageW(target, message, Some(wparam), Some(lparam)) },
-            )
+struct StartupResources {
+    gdiplus: usize,
+    canvas_brush: HBRUSH,
+    card_brush: HBRUSH,
+    font_body: HFONT,
+    font_semibold: HFONT,
+    font_title: HFONT,
+    font_caption: HFONT,
+    disarmed: bool,
+}
+
+impl StartupResources {
+    fn acquire() -> Self {
+        let mut gdiplus = 0usize;
+        let startup = GdiplusStartupInput {
+            GdiplusVersion: 1,
+            ..GdiplusStartupInput::default()
+        };
+        let _ =
+            unsafe { GdiplusStartup(&raw mut gdiplus, &raw const startup, std::ptr::null_mut()) };
+        Self {
+            gdiplus,
+            canvas_brush: unsafe { CreateSolidBrush(COLORREF(RGB_CANVAS)) },
+            card_brush: unsafe { CreateSolidBrush(COLORREF(RGB_CARD)) },
+            font_body: ui_font(FONT_BODY_HEIGHT, FONT_WEIGHT_REGULAR),
+            font_semibold: ui_font(FONT_BODY_HEIGHT, FONT_WEIGHT_SEMIBOLD),
+            font_title: ui_font(FONT_TITLE_HEIGHT, FONT_WEIGHT_SEMIBOLD),
+            font_caption: ui_font(FONT_CAPTION_HEIGHT, FONT_WEIGHT_REGULAR),
+            disarmed: false,
         }
-        WM_ERASEBKGND => {
-            let brush = STATE.with(|cell| cell.borrow().as_ref().map(|state| state.bg_brush));
-            let Some(brush) = brush else {
-                return unsafe { DefWindowProcW(hwnd, message, wparam, lparam) };
-            };
-            let hdc = HDC(wparam.0 as *mut core::ffi::c_void);
-            let mut area = RECT {
-                left: 0,
-                top: 0,
-                right: 0,
-                bottom: 0,
-            };
-            if unsafe { GetClientRect(hwnd, &raw mut area) }.is_err() {
-                return LRESULT(1);
-            }
-            let _ = unsafe { FillRect(hdc, &raw const area, brush) };
-            LRESULT(1)
-        }
-        WM_CTLCOLORSTATIC | WM_CTLCOLOREDIT => {
-            let ctl = HWND(lparam.0 as *mut core::ffi::c_void);
-            let (fg, white) = ctl_colors(message, ctl);
-            let hdc = HDC(wparam.0 as *mut core::ffi::c_void);
-            unsafe {
-                SetTextColor(hdc, COLORREF(fg));
-                SetBkColor(hdc, COLORREF(if white { WHITE } else { BG_PAGE }));
-            }
-            let brush = if white {
-                unsafe { GetSysColorBrush(COLOR_WINDOW) }
-            } else {
-                STATE
-                    .with(|cell| cell.borrow().as_ref().map(|state| state.bg_brush))
-                    .unwrap_or(HBRUSH(std::ptr::null_mut()))
-            };
-            LRESULT(brush.0 as isize)
-        }
-        _ => unsafe { DefWindowProcW(hwnd, message, wparam, lparam) },
+    }
+
+    const fn disarm(&mut self) {
+        self.disarmed = true;
     }
 }
 
-#[allow(
-    clippy::too_many_lines,
-    reason = "window-construction script: the five page sections build one control tree top-to-bottom; splitting would shuttle two dozen handles and fonts across boundaries"
-)]
+impl Drop for StartupResources {
+    fn drop(&mut self) {
+        if self.disarmed {
+            return;
+        }
+        release_gdi_handles(
+            self.gdiplus,
+            self.canvas_brush,
+            self.card_brush,
+            self.font_body,
+            self.font_semibold,
+            self.font_title,
+            self.font_caption,
+        );
+    }
+}
+
 fn on_create(main: HWND) -> windows::core::Result<()> {
-    let instance = unsafe { GetModuleHandleW(PCWSTR::null()) }
-        .map_or(HINSTANCE(std::ptr::null_mut()), |module| {
-            HINSTANCE(module.0)
-        });
-    let font = message_font();
-    let font_title = ui_font(-20, 600, "Segoe UI");
-    let font_mono = ui_font(-12, 400, "Consolas");
-    let bg_brush = unsafe { CreateSolidBrush(COLORREF(BG_PAGE)) };
-    let mut gdiplus = 0usize;
-    let mut startup: GdiplusStartupInput = unsafe { std::mem::zeroed() };
-    startup.GdiplusVersion = 1;
-    let _ = unsafe { GdiplusStartup(&raw mut gdiplus, &raw const startup, std::ptr::null_mut()) };
-    let mut tints: Vec<(HWND, u32)> = Vec::new();
+    let mut res = StartupResources::acquire();
+    unsafe { DragAcceptFiles(main, true) };
 
-    let tabs = child(
-        w!("SysTabControl32"),
-        "",
-        WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS,
-        0,
-        0,
-        0,
-        0,
+    let main_ctls = create_main_controls(main, res.font_body, res.font_semibold, res.font_caption)?;
+    let pin_ctls = create_pin_controls(
         main,
-        IDC_TAB,
-        instance,
+        res.font_body,
+        res.font_semibold,
+        res.font_title,
+        res.font_caption,
     )?;
-    set_font(tabs, font);
-    for (index, title) in TABS.iter().enumerate() {
-        add_tab(tabs, index, title);
-    }
 
-    let statusbar = child(
-        w!("msctls_statusbar32"),
-        "",
-        WS_CHILD | WS_VISIBLE | WINDOW_STYLE(SBS_SIZEGRIP as u32),
-        0,
-        0,
-        0,
-        0,
+    res.disarm();
+    let state = AppState {
         main,
-        IDC_STATUSBAR,
-        instance,
-    )?;
-    set_font(statusbar, font);
-
-    let mut pages = [HWND(std::ptr::null_mut()); 5];
-    for (index, page) in pages.iter_mut().enumerate() {
-        *page = child(
-            w!("RefineIDWinGuiPage"),
-            "",
-            WS_CHILD,
-            0,
-            0,
-            0,
-            0,
-            main,
-            200 + id_offset(index),
-            instance,
-        )?;
-    }
-
-    add_header(
-        pages[0],
-        instance,
-        0,
-        "Card status",
-        "Readers and card presence",
-        font_title,
-        font,
-        &mut tints,
-    )?;
-    let readers = child(
-        w!("LISTBOX"),
-        "",
-        WS_CHILD | WS_VISIBLE | WS_BORDER | WS_VSCROLL | WINDOW_STYLE(LBS_NOTIFY as u32),
-        16,
-        68,
-        320,
-        170,
-        pages[0],
-        IDC_READERS,
-        instance,
-    )?;
-    set_font(readers, font);
-    let refresh = child(
-        w!("BUTTON"),
-        "Refresh",
-        WS_CHILD | WS_VISIBLE | WINDOW_STYLE(BS_PUSHBUTTON as u32),
-        348,
-        68,
-        110,
-        30,
-        pages[0],
-        IDC_REFRESH,
-        instance,
-    )?;
-    set_font(refresh, font);
-    let detail_reader = add_row(
-        pages[0],
-        instance,
-        IDC_DROWLAB,
-        IDC_DROW,
-        250,
-        "Reader",
-        580,
-        font,
-        &mut tints,
-    )?;
-    let detail_atr = add_row(
-        pages[0],
-        instance,
-        IDC_DROWLAB + 1,
-        IDC_DROW + 1,
-        276,
-        "ATR",
-        580,
-        font,
-        &mut tints,
-    )?;
-    set_font(detail_atr, font_mono);
-    let stamp = child(
-        w!("STATIC"),
-        &version::build_label(),
-        WS_CHILD | WS_VISIBLE,
-        16,
-        310,
-        640,
-        20,
-        pages[0],
-        IDC_SVERSION,
-        instance,
-    )?;
-    set_font(stamp, font);
-    tints.push((stamp, GRAY));
-
-    add_header(
-        pages[1],
-        instance,
-        1,
-        "Identity",
-        "Card holder and document",
-        font_title,
-        font,
-        &mut tints,
-    )?;
-    let identity_read = child(
-        w!("BUTTON"),
-        "Read identity",
-        WS_CHILD | WS_VISIBLE | WINDOW_STYLE(BS_PUSHBUTTON as u32),
-        16,
-        68,
-        140,
-        30,
-        pages[1],
-        IDC_IREAD,
-        instance,
-    )?;
-    set_font(identity_read, font);
-    let can_label = child(
-        w!("STATIC"),
-        "CAN:",
-        WS_CHILD | WS_VISIBLE,
-        164,
-        74,
-        36,
-        20,
-        pages[1],
-        IDC_ICANLABEL,
-        instance,
-    )?;
-    set_font(can_label, font);
-    tints.push((can_label, GRAY));
-    let identity_can = child(
-        w!("EDIT"),
-        "",
-        WS_CHILD | WS_VISIBLE | WS_BORDER | WINDOW_STYLE(ES_PASSWORD as u32),
-        204,
-        68,
-        90,
-        26,
-        pages[1],
-        IDC_ICAN,
-        instance,
-    )?;
-    set_font(identity_can, font);
-    // Test hook: a debug build prefills the CAN from the environment
-    // when it parses.
-    if let Some(prefill) = test_can()
-        && refineid_pace::Can::reconstruct(refineid_pace::UnvalidatedCan::from_owned_text(
-            prefill.clone(),
-        ))
-        .is_ok()
-    {
-        set_text(identity_can, &prefill);
-    }
-    let identity_photo = child(
-        w!("BUTTON"),
-        "Read photo",
-        WS_CHILD | WS_VISIBLE | WINDOW_STYLE(BS_PUSHBUTTON as u32),
-        304,
-        68,
-        110,
-        30,
-        pages[1],
-        IDC_IPHOTO,
-        instance,
-    )?;
-    set_font(identity_photo, font);
-    let identity_status = child(
-        w!("STATIC"),
-        "",
-        WS_CHILD | WS_VISIBLE,
-        16,
-        102,
-        560,
-        20,
-        pages[1],
-        IDC_ISTATUS,
-        instance,
-    )?;
-    set_font(identity_status, font);
-    let mut identity_rows = [HWND(std::ptr::null_mut()); IDENTITY_ROW_LABELS.len()];
-    for (index, label) in IDENTITY_ROW_LABELS.iter().enumerate() {
-        identity_rows[index] = add_row(
-            pages[1],
-            instance,
-            IDC_ILABEL + id_offset(index),
-            IDC_IROW + id_offset(index),
-            128 + layout_index(index) * 26,
-            label,
-            400,
-            font,
-            &mut tints,
-        )?;
-    }
-    let photo = child(
-        w!("STATIC"),
-        "",
-        WS_CHILD | WS_VISIBLE | WINDOW_STYLE(SS_BITMAP.0),
-        600,
-        128,
-        150,
-        190,
-        pages[1],
-        IDC_PHOTO,
-        instance,
-    )?;
-    let photo_caption = child(
-        w!("STATIC"),
-        "No photo",
-        WS_CHILD | WS_VISIBLE | WINDOW_STYLE(SS_CENTER.0),
-        600,
-        322,
-        150,
-        20,
-        pages[1],
-        IDC_PHOTOCAP,
-        instance,
-    )?;
-    set_font(photo_caption, font);
-    tints.push((photo_caption, GRAY));
-
-    add_header(
-        pages[2],
-        instance,
-        2,
-        "PIN management",
-        "Status, change, unblock, and activation",
-        font_title,
-        font,
-        &mut tints,
-    )?;
-    let mut pin_rows = [HWND(std::ptr::null_mut()); 5];
-    for (index, label) in PIN_ROW_LABELS.iter().enumerate() {
-        pin_rows[index] = add_row(
-            pages[2],
-            instance,
-            IDC_PROWLAB + id_offset(index),
-            IDC_PROW + id_offset(index),
-            68 + layout_index(index) * 24,
-            label,
-            400,
-            font,
-            &mut tints,
-        )?;
-    }
-    let pin_status_msg = child(
-        w!("STATIC"),
-        "",
-        WS_CHILD | WS_VISIBLE,
-        16,
-        190,
-        560,
-        20,
-        pages[2],
-        IDC_PSTATUSMSG,
-        instance,
-    )?;
-    set_font(pin_status_msg, font);
-    let pin_mode = child(
-        w!("COMBOBOX"),
-        "",
-        WS_CHILD | WS_VISIBLE | WINDOW_STYLE(CBS_DROPDOWNLIST as u32),
-        16,
-        214,
-        280,
-        140,
-        pages[2],
-        IDC_PMODE,
-        instance,
-    )?;
-    set_font(pin_mode, font);
-    for mode in pin::MODES {
-        combo_add(pin_mode, mode);
-    }
-    send(pin_mode, CB_SETCURSEL, 0, 0);
-    let pin_refresh = child(
-        w!("BUTTON"),
-        "Refresh status",
-        WS_CHILD | WS_VISIBLE | WINDOW_STYLE(BS_PUSHBUTTON as u32),
-        304,
-        214,
-        130,
-        30,
-        pages[2],
-        IDC_PREFRESH,
-        instance,
-    )?;
-    set_font(pin_refresh, font);
-    let mut pin_labels = [HWND(std::ptr::null_mut()); 5];
-    let mut pin_fields = [HWND(std::ptr::null_mut()); 5];
-    for index in 0..5 {
-        let y = 252 + layout_index(index) * 30;
-        pin_labels[index] = child(
-            w!("STATIC"),
-            "",
-            WS_CHILD | WS_VISIBLE,
-            16,
-            y + 4,
-            150,
-            20,
-            pages[2],
-            IDC_PLAB1 + id_offset(index),
-            instance,
-        )?;
-        set_font(pin_labels[index], font);
-        tints.push((pin_labels[index], GRAY));
-        pin_fields[index] = child(
-            w!("EDIT"),
-            "",
-            WS_CHILD | WS_VISIBLE | WS_BORDER | WINDOW_STYLE(ES_PASSWORD as u32),
-            174,
-            y,
-            180,
-            24,
-            pages[2],
-            IDC_PF1 + id_offset(index),
-            instance,
-        )?;
-        set_font(pin_fields[index], font);
-    }
-    let pin_exec = child(
-        w!("BUTTON"),
-        "Execute",
-        WS_CHILD | WS_VISIBLE | WINDOW_STYLE(BS_PUSHBUTTON as u32),
-        370,
-        252,
-        120,
-        30,
-        pages[2],
-        IDC_PEXEC,
-        instance,
-    )?;
-    set_font(pin_exec, font);
-    let pin_result = child(
-        w!("EDIT"),
-        "",
-        WS_CHILD
-            | WS_VISIBLE
-            | WS_BORDER
-            | WS_VSCROLL
-            | WINDOW_STYLE(ES_MULTILINE as u32)
-            | WINDOW_STYLE(ES_READONLY as u32)
-            | WINDOW_STYLE(ES_AUTOVSCROLL as u32),
-        16,
-        406,
-        560,
-        64,
-        pages[2],
-        IDC_PRESULT,
-        instance,
-    )?;
-    set_font(pin_result, font);
-    pin_apply_mode(&pin_labels, &pin_fields, 0);
-
-    add_header(
-        pages[3],
-        instance,
-        3,
-        "Document signing",
-        "Sign and verify ASiC-E and PDF documents",
-        font_title,
-        font,
-        &mut tints,
-    )?;
-    doc_label(
-        pages[3],
-        instance,
-        "File",
-        16,
-        68,
-        50,
-        IDC_DFILELBL,
-        font,
-        &mut tints,
-    )?;
-    let doc_file = child(
-        w!("EDIT"),
-        "",
-        WS_CHILD | WS_VISIBLE | WS_BORDER,
-        70,
-        66,
-        360,
-        24,
-        pages[3],
-        IDC_DFILE,
-        instance,
-    )?;
-    set_font(doc_file, font);
-    let doc_browse = child(
-        w!("BUTTON"),
-        "Browse",
-        WS_CHILD | WS_VISIBLE | WINDOW_STYLE(BS_PUSHBUTTON as u32),
-        440,
-        66,
-        90,
-        24,
-        pages[3],
-        IDC_DBROWSE,
-        instance,
-    )?;
-    set_font(doc_browse, font);
-    doc_label(
-        pages[3],
-        instance,
-        "Format",
-        16,
-        100,
-        50,
-        IDC_DFORMATLBL,
-        font,
-        &mut tints,
-    )?;
-    let doc_format = child(
-        w!("COMBOBOX"),
-        "",
-        WS_CHILD | WS_VISIBLE | WINDOW_STYLE(CBS_DROPDOWNLIST as u32),
-        70,
-        98,
-        170,
-        120,
-        pages[3],
-        IDC_DFORMAT,
-        instance,
-    )?;
-    set_font(doc_format, font);
-    combo_add(doc_format, "PDF document (.pdf)");
-    combo_add(doc_format, "ASiC-E container (.asice)");
-    send(doc_format, CB_SETCURSEL, 0, 0);
-    doc_label(
-        pages[3],
-        instance,
-        "Signature PIN 2",
-        16,
-        132,
-        120,
-        IDC_DPINLBL,
-        font,
-        &mut tints,
-    )?;
-    let doc_pin = child(
-        w!("EDIT"),
-        "",
-        WS_CHILD | WS_VISIBLE | WS_BORDER | WINDOW_STYLE(ES_PASSWORD as u32),
-        140,
-        130,
-        100,
-        24,
-        pages[3],
-        IDC_DPIN,
-        instance,
-    )?;
-    set_font(doc_pin, font);
-    doc_label(
-        pages[3],
-        instance,
-        "Reason",
-        250,
-        132,
-        55,
-        IDC_DREASONLBL,
-        font,
-        &mut tints,
-    )?;
-    let doc_reason = child(
-        w!("EDIT"),
-        "",
-        WS_CHILD | WS_VISIBLE | WS_BORDER,
-        315,
-        130,
-        185,
-        24,
-        pages[3],
-        IDC_DREASON,
-        instance,
-    )?;
-    set_font(doc_reason, font);
-    let doc_sign = child(
-        w!("BUTTON"),
-        "Sign document",
-        WS_CHILD | WS_VISIBLE | WINDOW_STYLE(BS_PUSHBUTTON as u32),
-        70,
-        162,
-        150,
-        30,
-        pages[3],
-        IDC_DSIGN,
-        instance,
-    )?;
-    set_font(doc_sign, font);
-    let doc_open_pins = child(
-        w!("BUTTON"),
-        "PIN Codes…",
-        WS_CHILD | WINDOW_STYLE(BS_PUSHBUTTON as u32),
-        DOC_OPEN_PINS_X,
-        DOC_OPEN_PINS_Y,
-        DOC_OPEN_PINS_WIDTH,
-        DOC_OPEN_PINS_HEIGHT,
-        pages[DOC_TAB_INDEX],
-        IDC_DOPENPINS,
-        instance,
-    )?;
-    set_font(doc_open_pins, font);
-    let doc_notice = child(
-        w!("STATIC"),
-        "",
-        WS_CHILD | WS_VISIBLE,
-        DOC_NOTICE_X,
-        DOC_NOTICE_Y,
-        DOC_NOTICE_WIDTH,
-        DOC_NOTICE_HEIGHT,
-        pages[DOC_TAB_INDEX],
-        IDC_DNOTICE,
-        instance,
-    )?;
-    set_font(doc_notice, font);
-    tints.push((doc_notice, WARNING));
-    let doc_result = child(
-        w!("EDIT"),
-        "",
-        WS_CHILD
-            | WS_VISIBLE
-            | WS_BORDER
-            | WS_VSCROLL
-            | WINDOW_STYLE(ES_MULTILINE as u32)
-            | WINDOW_STYLE(ES_READONLY as u32)
-            | WINDOW_STYLE(ES_AUTOVSCROLL as u32),
-        16,
-        200,
-        544,
-        96,
-        pages[3],
-        IDC_DRESULT,
-        instance,
-    )?;
-    set_font(doc_result, font_mono);
-    doc_label(
-        pages[3],
-        instance,
-        "Verify a signed container",
-        16,
-        306,
-        300,
-        IDC_VHEAD,
-        font_title,
-        &mut tints,
-    )?;
-    doc_label(
-        pages[3],
-        instance,
-        "File",
-        16,
-        332,
-        50,
-        IDC_VFILELBL,
-        font,
-        &mut tints,
-    )?;
-    let verify_file = child(
-        w!("EDIT"),
-        "",
-        WS_CHILD | WS_VISIBLE | WS_BORDER,
-        70,
-        330,
-        360,
-        24,
-        pages[3],
-        IDC_VFILE,
-        instance,
-    )?;
-    set_font(verify_file, font);
-    let verify_browse = child(
-        w!("BUTTON"),
-        "Browse",
-        WS_CHILD | WS_VISIBLE | WINDOW_STYLE(BS_PUSHBUTTON as u32),
-        440,
-        330,
-        90,
-        24,
-        pages[3],
-        IDC_VBROWSE,
-        instance,
-    )?;
-    set_font(verify_browse, font);
-    let verify_button = child(
-        w!("BUTTON"),
-        "Verify",
-        WS_CHILD | WS_VISIBLE | WINDOW_STYLE(BS_PUSHBUTTON as u32),
-        70,
-        360,
-        120,
-        28,
-        pages[3],
-        IDC_VVERIFY,
-        instance,
-    )?;
-    set_font(verify_button, font);
-    let verify_result = child(
-        w!("EDIT"),
-        "",
-        WS_CHILD
-            | WS_VISIBLE
-            | WS_BORDER
-            | WS_VSCROLL
-            | WINDOW_STYLE(ES_MULTILINE as u32)
-            | WINDOW_STYLE(ES_READONLY as u32)
-            | WINDOW_STYLE(ES_AUTOVSCROLL as u32),
-        200,
-        360,
-        360,
-        100,
-        pages[3],
-        IDC_VRESULT,
-        instance,
-    )?;
-    set_font(verify_result, font_mono);
-
-    add_header(
-        pages[4],
-        instance,
-        4,
-        "Remote setup",
-        "Pair this device with remote signing",
-        font_title,
-        font,
-        &mut tints,
-    )?;
-    doc_label(
-        pages[4],
-        instance,
-        "Pairing code",
-        16,
-        68,
-        90,
-        IDC_RCODELBL,
-        font,
-        &mut tints,
-    )?;
-    let remote_code = child(
-        w!("EDIT"),
-        "",
-        WS_CHILD | WS_VISIBLE | WS_BORDER,
-        110,
-        62,
-        180,
-        30,
-        pages[4],
-        IDC_RCODE,
-        instance,
-    )?;
-    set_font(remote_code, font_title);
-    tints.push((remote_code, INK));
-    let pair_gen = child(
-        w!("BUTTON"),
-        "Pair",
-        WS_CHILD | WS_VISIBLE | WINDOW_STYLE(BS_PUSHBUTTON as u32),
-        300,
-        62,
-        140,
-        28,
-        pages[4],
-        IDC_RGEN,
-        instance,
-    )?;
-    set_font(pair_gen, font);
-    let pair_stop = child(
-        w!("BUTTON"),
-        "Stop",
-        WS_CHILD | WS_VISIBLE | WINDOW_STYLE(BS_PUSHBUTTON as u32),
-        450,
-        62,
-        90,
-        28,
-        pages[4],
-        IDC_RSTOP,
-        instance,
-    )?;
-    set_font(pair_stop, font);
-    let remote_status = child(
-        w!("STATIC"),
-        "No pairing in progress.",
-        WS_CHILD | WS_VISIBLE,
-        16,
-        100,
-        544,
-        20,
-        pages[4],
-        IDC_RSTATUS,
-        instance,
-    )?;
-    set_font(remote_status, font);
-    tints.push((remote_status, GRAY));
-    let pair_howto = child(
-        w!("STATIC"),
-        "On the phone:\r\n1. Open the RefineID app and go to Remote.\r\n2. Choose Enter code and type the 6-digit code above.\r\n3. Confirm the pairing on this computer when asked.",
-        WS_CHILD | WS_VISIBLE,
-        16,
-        126,
-        544,
-        84,
-        pages[4],
-        IDC_RHOWTO,
-        instance,
-    )?;
-    set_font(pair_howto, font);
-    tints.push((pair_howto, GRAY));
-    doc_label(
-        pages[4],
-        instance,
-        "This computer and the phone must be on the same Wi-Fi network.",
-        16,
-        214,
-        544,
-        IDC_RHINT,
-        font,
-        &mut tints,
-    )?;
-    doc_label(
-        pages[4],
-        instance,
-        "Paired devices",
-        16,
-        240,
-        200,
-        IDC_RDEVICESLBL,
-        font,
-        &mut tints,
-    )?;
-    let remote_devices = child(
-        w!("LISTBOX"),
-        "",
-        WS_CHILD | WS_VISIBLE | WS_BORDER | WS_VSCROLL | WINDOW_STYLE(LBS_NOTIFY as u32),
-        16,
-        260,
-        544,
-        110,
-        pages[4],
-        IDC_RDEVICES,
-        instance,
-    )?;
-    set_font(remote_devices, font);
-    let pair_remove = child(
-        w!("BUTTON"),
-        "Remove",
-        WS_CHILD | WS_VISIBLE | WINDOW_STYLE(BS_PUSHBUTTON as u32),
-        16,
-        388,
-        100,
-        28,
-        pages[4],
-        IDC_RREMOVE,
-        instance,
-    )?;
-    set_font(pair_remove, font);
-    let pair_refresh = child(
-        w!("BUTTON"),
-        "Refresh",
-        WS_CHILD | WS_VISIBLE | WINDOW_STYLE(BS_PUSHBUTTON as u32),
-        126,
-        388,
-        100,
-        28,
-        pages[4],
-        IDC_RREFRESH,
-        instance,
-    )?;
-    set_font(pair_refresh, font);
+        gdiplus: res.gdiplus,
+        canvas_brush: res.canvas_brush,
+        card_brush: res.card_brush,
+        font_body: res.font_body,
+        font_semibold: res.font_semibold,
+        font_title: res.font_title,
+        font_caption: res.font_caption,
+        view: ActiveView::Main,
+        transient: TransientStatus::None,
+        poll_ticks: 0,
+        card_busy: false,
+        card: CardState {
+            readers: Vec::new(),
+            selected_reader: None,
+            holder_name: None,
+            active_serial: None,
+            pin_lengths: None,
+            activation: ActivationRole::Normal,
+            pin2_requires_change: false,
+            phone_signer_available: false,
+            attention: identity::CardAttention::Ready,
+            attempts_footer: None,
+            auto_opened_for_serial: None,
+        },
+        queued_files: Vec::new(),
+        sign_choice: SignChoice::Pdf,
+        sign_pin_vis: SecretVisibility::Hidden,
+        verify_report: None,
+        pin_mode: PIN_MODE_CHANGE_PIN1,
+        pin_vis: [SecretVisibility::Hidden; PIN_FIELD_SLOTS],
+        pin_result_text: String::new(),
+        pin_result_ok: None,
+        main_ctls,
+        pin_ctls,
+        paint_layout: PaintLayout::default(),
+    };
 
     STATE.with(|cell| {
-        *cell.borrow_mut() = Some(AppState {
-            main,
-            tabs,
-            statusbar,
-            pages,
-            readers,
-            detail_reader,
-            detail_atr,
-            identity_rows,
-            identity_status,
-            photo,
-            photo_caption,
-            photo_hbmp: HBITMAP(std::ptr::null_mut()),
-            identity_can,
-            card_busy: false,
-            pin_rows,
-            pin_status_msg,
-            pin_mode,
-            pin_labels,
-            pin_fields,
-            pin_result,
-            pin_result_ok: None,
-            pin_lengths: None,
-            active_serial: None,
-            active_reader: None,
-            pin2_requires_change: false,
-            card_attention: identity::CardAttention::Ready,
-            last_pin_attention: None,
-            doc_file,
-            doc_format,
-            doc_pin,
-            doc_reason,
-            doc_sign_btn: doc_sign,
-            doc_open_pins_btn: doc_open_pins,
-            doc_notice,
-            doc_result,
-            verify_file,
-            verify_result,
-            remote_code,
-            remote_status,
-            remote_devices,
-            pair_cancel: None,
-            tints,
-            bg_brush,
-            gdiplus,
-            font,
-            font_title,
-            font_mono,
-            last_readers: Vec::new(),
-            last_detail_for: None,
-            last_atr_poll_ms: 0,
-        });
+        *cell.borrow_mut() = Some(state);
     });
-    unsafe { SetTimer(Some(main), TIMER_REFRESH, REFRESH_MS, None) };
-    select_page(0);
-    layout();
+
+    let _ = unsafe { SetTimer(Some(main), TIMER_POLL, POLL_INTERVAL_MS, None) };
     refresh_readers(true);
-    refresh_remote_devices();
+    sync_and_relayout();
     Ok(())
 }
 
-fn layout() {
-    let snapshot = STATE.with(|cell| {
-        cell.borrow()
-            .as_ref()
-            .map(|state| (state.main, state.tabs, state.statusbar, state.pages))
-    });
-    let Some((main, tabs, statusbar, pages)) = snapshot else {
-        return;
-    };
-    let mut outer = RECT {
-        left: 0,
-        top: 0,
-        right: 0,
-        bottom: 0,
-    };
-    if unsafe { GetClientRect(main, &raw mut outer) }.is_err() {
-        return;
-    }
-    let width = outer.right - outer.left;
-    let height = outer.bottom - outer.top;
-    let _ = unsafe { MoveWindow(tabs, 8, 8, width - 16, height - 16 - STATUSBAR_HEIGHT, true) };
-    let _ = unsafe {
-        MoveWindow(
-            statusbar,
-            0,
-            height - STATUSBAR_HEIGHT,
-            width,
-            STATUSBAR_HEIGHT,
-            true,
-        )
-    };
-    let mut area = RECT {
-        left: 0,
-        top: 0,
-        right: 0,
-        bottom: 0,
-    };
-    if unsafe { GetClientRect(tabs, &raw mut area) }.is_err() {
-        return;
-    }
-    send(tabs, TCM_ADJUSTRECT, 0, &raw mut area as isize);
-    for page in pages {
-        let _ = unsafe {
-            MoveWindow(
-                page,
-                8 + area.left,
-                8 + area.top,
-                area.right - area.left,
-                area.bottom - area.top,
-                true,
-            )
-        };
-    }
+fn create_main_controls(
+    main: HWND,
+    font_body: HFONT,
+    font_semibold: HFONT,
+    font_caption: HFONT,
+) -> windows::core::Result<MainControls> {
+    let multiline_readonly =
+        u32::try_from(ES_MULTILINE | ES_AUTOVSCROLL | ES_READONLY).unwrap_or(0) | WS_VSCROLL.0;
+    Ok(MainControls {
+        status_text: make_static(
+            main,
+            IDC_STATUS_TEXT,
+            "Connect a card reader.",
+            SS_CENTERIMAGE_STYLE,
+            font_semibold,
+        )?,
+        reader_combo: make_child(
+            main,
+            w!("COMBOBOX"),
+            "",
+            u32::try_from(CBS_DROPDOWNLIST).unwrap_or(0) | WS_VSCROLL.0 | WS_TABSTOP.0,
+            IDC_READER_COMBO,
+            font_body,
+        )?,
+        status_ok_btn: make_owner_button(main, IDC_STATUS_OK, "OK", font_semibold)?,
+        pin_codes_btn: make_owner_button(main, IDC_PIN_CODES_BTN, "", font_body)?,
+        pin2_notice_text: make_static(
+            main,
+            IDC_PIN2_NOTICE,
+            PIN2_CHANGE_NOTICE,
+            SS_CENTER_STYLE | SS_CENTERIMAGE_STYLE | SS_NOTIFY_STYLE,
+            font_body,
+        )?,
+        drop_prompt: make_static(
+            main,
+            IDC_DROP_PROMPT,
+            "Drop documents here to verify them.",
+            SS_CENTER_STYLE | SS_CENTERIMAGE_STYLE,
+            font_body,
+        )?,
+        choose_docs_btn: make_owner_button(main, IDC_CHOOSE_DOCS, "Choose…", font_body)?,
+        doc_list: make_child(
+            main,
+            w!("EDIT"),
+            "",
+            multiline_readonly,
+            IDC_DOC_LIST,
+            font_body,
+        )?,
+        add_docs_btn: make_owner_button(main, IDC_ADD_DOCS, "Add…", font_body)?,
+        clear_docs_btn: make_owner_button(main, IDC_CLEAR_DOCS, "Clear", font_body)?,
+        fmt_pdf_btn: make_owner_button(main, IDC_FMT_PDF, "PDF", font_body)?,
+        fmt_asice_btn: make_owner_button(main, IDC_FMT_ASICE, "ASiC-E", font_body)?,
+        sign_pin_label: make_static(main, IDC_SIGN_PIN_LABEL, "Signature PIN 2", 0, font_body)?,
+        sign_pin_edit: make_password_edit(main, IDC_SIGN_PIN_EDIT, font_body)?,
+        sign_pin_eye: make_owner_button(main, IDC_SIGN_PIN_EYE, "", font_body)?,
+        verify_btn: make_owner_button(main, IDC_VERIFY_BTN, "Verify…", font_body)?,
+        sign_btn: make_owner_button(main, IDC_SIGN_BTN, "Sign…", font_semibold)?,
+        verify_text: make_child(
+            main,
+            w!("EDIT"),
+            "",
+            multiline_readonly,
+            IDC_VERIFY_TEXT,
+            font_body,
+        )?,
+        verify_done_btn: make_owner_button(main, IDC_VERIFY_DONE, "Done", font_body)?,
+        footer_version: make_static(
+            main,
+            IDC_FOOTER_VERSION,
+            &version::build_label(),
+            SS_CENTER_STYLE | SS_CENTERIMAGE_STYLE,
+            font_caption,
+        )?,
+    })
 }
 
-fn current_tab() -> usize {
-    let tab = STATE.with(|cell| cell.borrow().as_ref().map(|state| state.tabs));
-    let Some(tab) = tab else {
-        return 0;
-    };
-    let selected = send(tab, TCM_GETCURSEL, 0, 0);
-    if selected < 0 || usize::try_from(selected).unwrap_or(0) >= TABS.len() {
-        return 0;
+fn create_pin_controls(
+    main: HWND,
+    font_body: HFONT,
+    font_semibold: HFONT,
+    font_title: HFONT,
+    font_caption: HFONT,
+) -> windows::core::Result<PinControls> {
+    let mut tab_btns = [HWND(std::ptr::null_mut()); PIN_TAB_SLOTS];
+    for (idx, label) in pin::TAB_LABELS.iter().enumerate() {
+        let id = IDC_PIN_TAB_BASE + u16::try_from(idx).unwrap_or(0);
+        tab_btns[idx] = make_owner_button(main, id, label, font_body)?;
     }
-    usize::try_from(selected).unwrap_or(0)
+    let mut labels = [HWND(std::ptr::null_mut()); PIN_FIELD_SLOTS];
+    let mut edits = [HWND(std::ptr::null_mut()); PIN_FIELD_SLOTS];
+    let mut eyes = [HWND(std::ptr::null_mut()); PIN_FIELD_SLOTS];
+    for idx in 0..PIN_FIELD_SLOTS {
+        let offset = u16::try_from(idx).unwrap_or(0);
+        labels[idx] = make_static(main, IDC_PIN_LABEL_BASE + offset, "", 0, font_body)?;
+        edits[idx] = make_password_edit(main, IDC_PIN_EDIT_BASE + offset, font_body)?;
+        eyes[idx] = make_owner_button(main, IDC_PIN_EYE_BASE + offset, "", font_body)?;
+    }
+    Ok(PinControls {
+        back_btn: make_owner_button(main, IDC_PIN_BACK, "‹ Back", font_body)?,
+        title: make_static(
+            main,
+            IDC_PIN_TITLE,
+            "PIN Codes",
+            SS_CENTERIMAGE_STYLE,
+            font_title,
+        )?,
+        notice: make_static(main, IDC_PIN_NOTICE, "", SS_CENTERIMAGE_STYLE, font_body)?,
+        tab_btns,
+        labels,
+        edits,
+        eyes,
+        submit_btn: make_owner_button(main, IDC_PIN_SUBMIT, pin::MODES[0], font_semibold)?,
+        result_label: make_static(main, IDC_PIN_RESULT, "", 0, font_body)?,
+        attempts_label: make_static(main, IDC_PIN_ATTEMPTS, "", 0, font_caption)?,
+    })
 }
 
-fn select_page(index: usize) {
-    let snapshot = STATE.with(|cell| {
-        cell.borrow()
-            .as_ref()
-            .map(|state| (state.tabs, state.pages))
-    });
-    let Some((tabs, pages)) = snapshot else {
-        return;
-    };
-    if index >= pages.len() {
-        return;
-    }
-    send(tabs, TCM_SETCURSEL, index, 0);
-    for (page_index, page) in pages.iter().enumerate() {
-        let _ = unsafe {
-            ShowWindow(
-                *page,
-                if page_index == index {
-                    SW_SHOW
-                } else {
-                    SW_HIDE
-                },
-            )
-        };
-    }
-}
+fn on_paint(hwnd: HWND) {
+    let mut ps = PAINTSTRUCT::default();
+    let hdc = unsafe { BeginPaint(hwnd, &raw mut ps) };
+    let mut client = RECT::default();
+    let _ = unsafe { GetClientRect(hwnd, &raw mut client) };
 
-/// Re-list readers (cheap, no card contact) and refresh the ATR
-/// snapshot only when the selection changed, the reader set changed,
-/// the caller forced it, or the poll interval elapsed.
-fn refresh_readers(force: bool) {
-    let snapshot = STATE.with(|cell| {
+    let paint_info = STATE.with(|cell| {
         cell.borrow().as_ref().map(|state| {
             (
-                state.readers,
-                state.detail_reader,
-                state.detail_atr,
-                state.statusbar,
-                state.last_readers.clone(),
-                state.last_detail_for.clone(),
-                state.last_atr_poll_ms,
-                state.card_busy,
+                state.canvas_brush,
+                state.view,
+                state.paint_layout,
+                current_status_glyph(state),
             )
         })
     });
-    let Some((list, detail_reader, detail_atr, statusbar, prior, last_detail_for, last_poll, busy)) =
+
+    if let Some((canvas_brush, view, layout, glyph)) = paint_info {
+        let _ = unsafe { FillRect(hdc, &raw const client, canvas_brush) };
+        match view {
+            ActiveView::Main => paint_main_cards(hdc, layout, glyph),
+            ActiveView::PinCodes => paint_pin_cards(hdc, layout),
+        }
+    }
+
+    let _ = unsafe { EndPaint(hwnd, &raw const ps) };
+}
+
+fn paint_main_cards(hdc: HDC, layout: PaintLayout, glyph: StatusGlyph) {
+    draw_rounded_rect(
+        hdc,
+        layout.status_card,
+        CARD_RADIUS,
+        ARGB_CARD,
+        ARGB_BORDER,
+        false,
+    );
+    draw_status_glyph(hdc, layout.status_glyph, glyph);
+    if let Some(notice) = layout.notice_card {
+        draw_rounded_rect(hdc, notice, CARD_RADIUS, ARGB_CARD, ARGB_BORDER, false);
+    }
+    if let Some(drop) = layout.drop_card {
+        draw_rounded_rect(hdc, drop, CARD_RADIUS, ARGB_CARD, ARGB_BORDER, false);
+    }
+    if let Some(dashed) = layout.drop_inner_dashed {
+        draw_rounded_rect(
+            hdc,
+            dashed,
+            BUTTON_RADIUS,
+            ARGB_NONE,
+            ARGB_DROP_BORDER,
+            true,
+        );
+    }
+    if let (Some(drop), Some(div_y)) = (layout.drop_card, layout.drop_divider_y) {
+        draw_divider(hdc, drop.left + INNER_PAD, drop.right - INNER_PAD, div_y);
+    }
+    if let Some(cfg) = layout.sign_cfg_card {
+        draw_rounded_rect(hdc, cfg, CARD_RADIUS, ARGB_CARD, ARGB_BORDER, false);
+    }
+    if let Some(track) = layout.format_track {
+        draw_rounded_rect(
+            hdc,
+            track,
+            BUTTON_RADIUS,
+            ARGB_SEGMENT_TRACK,
+            ARGB_NONE,
+            false,
+        );
+    }
+    if let Some(verify) = layout.verify_card {
+        draw_rounded_rect(hdc, verify, CARD_RADIUS, ARGB_CARD, ARGB_BORDER, false);
+    }
+}
+
+fn paint_pin_cards(hdc: HDC, layout: PaintLayout) {
+    if let Some(notice) = layout.pin_notice_card {
+        draw_rounded_rect(hdc, notice, CARD_RADIUS, ARGB_CARD, ARGB_BORDER, false);
+    }
+    if let Some(track) = layout.pin_tabs_track {
+        draw_rounded_rect(
+            hdc,
+            track,
+            BUTTON_RADIUS,
+            ARGB_SEGMENT_TRACK,
+            ARGB_NONE,
+            false,
+        );
+    }
+    if let Some(form) = layout.pin_form_card {
+        draw_rounded_rect(hdc, form, CARD_RADIUS, ARGB_CARD, ARGB_BORDER, false);
+    }
+}
+
+const fn current_status_glyph(state: &AppState) -> StatusGlyph {
+    match state.transient {
+        TransientStatus::Busy(_) => StatusGlyph::Busy,
+        TransientStatus::Saved { .. } => StatusGlyph::Success,
+        TransientStatus::Error(_) => StatusGlyph::Error,
+        TransientStatus::None => {
+            if state.card.holder_name.is_some() {
+                StatusGlyph::PersonReady
+            } else {
+                StatusGlyph::ReaderIdle
+            }
+        }
+    }
+}
+
+fn on_draw_item(dis: &DRAWITEMSTRUCT) {
+    let id = u16::try_from(dis.CtlID).unwrap_or(0);
+    let pressed = (dis.itemState.0 & ODS_SELECTED.0) != 0;
+    let disabled = (dis.itemState.0 & ODS_DISABLED.0) != 0;
+    let label = get_text(dis.hwndItem);
+
+    let spec = STATE.with(|cell| {
+        cell.borrow()
+            .as_ref()
+            .map(|state| button_style_for(state, id))
+    });
+
+    if let Some((style, font, parent_bg)) = spec {
+        draw_button(
+            dis.hDC,
+            dis.rcItem,
+            ButtonDraw {
+                style,
+                label: &label,
+                font,
+                pressed,
+                disabled,
+                parent_bg,
+            },
+        );
+    }
+}
+
+fn button_style_for(state: &AppState, id: u16) -> (ButtonStyle, HFONT, u32) {
+    let tab_end = IDC_PIN_TAB_BASE + u16::try_from(PIN_TAB_SLOTS).unwrap_or(0);
+    let eye_end = IDC_PIN_EYE_BASE + u16::try_from(PIN_FIELD_SLOTS).unwrap_or(0);
+    match id {
+        IDC_SIGN_BTN => (ButtonStyle::Accent, state.font_semibold, ARGB_CANVAS),
+        IDC_PIN_SUBMIT => (ButtonStyle::Accent, state.font_semibold, ARGB_CARD),
+        IDC_STATUS_OK => (ButtonStyle::Secondary, state.font_semibold, ARGB_CARD),
+        IDC_CHOOSE_DOCS | IDC_ADD_DOCS | IDC_CLEAR_DOCS | IDC_VERIFY_DONE => {
+            (ButtonStyle::Secondary, state.font_body, ARGB_CARD)
+        }
+        IDC_PIN_CODES_BTN => (
+            ButtonStyle::PinKey {
+                critical: is_attention_critical(state.card.attention),
+            },
+            state.font_body,
+            ARGB_CANVAS,
+        ),
+        IDC_FMT_PDF => (
+            ButtonStyle::Segment {
+                selected: state.sign_choice == SignChoice::Pdf,
+            },
+            state.font_body,
+            ARGB_SEGMENT_TRACK,
+        ),
+        IDC_FMT_ASICE => (
+            ButtonStyle::Segment {
+                selected: state.sign_choice == SignChoice::AsicE,
+            },
+            state.font_body,
+            ARGB_SEGMENT_TRACK,
+        ),
+        IDC_SIGN_PIN_EYE => (
+            ButtonStyle::Eye {
+                revealed: state.sign_pin_vis.is_revealed(),
+            },
+            state.font_body,
+            ARGB_CARD,
+        ),
+        _ if (IDC_PIN_TAB_BASE..tab_end).contains(&id) => {
+            let idx = usize::from(id - IDC_PIN_TAB_BASE);
+            (
+                ButtonStyle::Segment {
+                    selected: state.pin_mode == idx,
+                },
+                state.font_body,
+                ARGB_SEGMENT_TRACK,
+            )
+        }
+        _ if (IDC_PIN_EYE_BASE..eye_end).contains(&id) => {
+            let idx = usize::from(id - IDC_PIN_EYE_BASE);
+            (
+                ButtonStyle::Eye {
+                    revealed: state.pin_vis[idx].is_revealed(),
+                },
+                state.font_body,
+                ARGB_CARD,
+            )
+        }
+        _ => (ButtonStyle::Secondary, state.font_body, ARGB_CANVAS),
+    }
+}
+
+fn on_ctl_color(message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    let hdc = HDC(wparam.0 as *mut core::ffi::c_void);
+    let ctl = HWND(lparam.0 as *mut core::ffi::c_void);
+
+    let (fg, bg_rgb, brush) = STATE.with(|cell| {
+        let guard = cell.borrow();
+        let Some(state) = guard.as_ref() else {
+            return (RGB_INK, RGB_CANVAS, HBRUSH(std::ptr::null_mut()));
+        };
+        resolve_ctl_colors(state, message, ctl)
+    });
+
+    unsafe {
+        let _ = SetTextColor(hdc, COLORREF(fg));
+        let _ = SetBkColor(hdc, COLORREF(bg_rgb));
+    }
+    LRESULT(brush.0 as isize)
+}
+
+fn resolve_ctl_colors(state: &AppState, message: u32, ctl: HWND) -> (u32, u32, HBRUSH) {
+    if message == WM_CTLCOLOREDIT {
+        return (RGB_INK, RGB_CARD, state.card_brush);
+    }
+    if ctl == state.main_ctls.footer_version {
+        return (RGB_TERTIARY, RGB_CANVAS, state.canvas_brush);
+    }
+    if ctl == state.pin_ctls.title {
+        return (RGB_INK, RGB_CANVAS, state.canvas_brush);
+    }
+    if ctl == state.pin_ctls.attempts_label {
+        let fg = if state
+            .card
+            .attempts_footer
+            .as_ref()
+            .is_some_and(|(_, crit)| *crit)
+        {
+            RGB_ERROR
+        } else {
+            RGB_MUTED
+        };
+        return (fg, RGB_CANVAS, state.canvas_brush);
+    }
+    if ctl == state.main_ctls.status_text {
+        let fg = match &state.transient {
+            TransientStatus::Error(_) => RGB_ERROR,
+            TransientStatus::Saved { .. } => RGB_SUCCESS,
+            TransientStatus::Busy(_) => RGB_MUTED,
+            TransientStatus::None => {
+                if state.card.holder_name.is_some() {
+                    RGB_INK
+                } else {
+                    RGB_MUTED
+                }
+            }
+        };
+        return (fg, RGB_CARD, state.card_brush);
+    }
+    if ctl == state.main_ctls.pin2_notice_text {
+        return (RGB_WARNING, RGB_CARD, state.card_brush);
+    }
+    if ctl == state.main_ctls.drop_prompt {
+        return (RGB_MUTED, RGB_CARD, state.card_brush);
+    }
+    if ctl == state.pin_ctls.notice {
+        let fg = if is_attention_critical(state.card.attention) {
+            RGB_ERROR
+        } else {
+            RGB_WARNING
+        };
+        return (fg, RGB_CARD, state.card_brush);
+    }
+    if ctl == state.pin_ctls.result_label {
+        let fg = match state.pin_result_ok {
+            Some(true) => RGB_SUCCESS,
+            Some(false) => RGB_ERROR,
+            None => RGB_MUTED,
+        };
+        return (fg, RGB_CARD, state.card_brush);
+    }
+    (RGB_INK, RGB_CARD, state.card_brush)
+}
+
+fn on_command(id: u16, code: u32) {
+    if code == CBN_SELCHANGE && id == IDC_READER_COMBO {
+        on_reader_selected();
+        return;
+    }
+    if code != BN_CLICKED && id != IDC_PIN2_NOTICE {
+        return;
+    }
+    let tab_end = IDC_PIN_TAB_BASE + u16::try_from(PIN_TAB_SLOTS).unwrap_or(0);
+    let eye_end = IDC_PIN_EYE_BASE + u16::try_from(PIN_FIELD_SLOTS).unwrap_or(0);
+    match id {
+        IDC_STATUS_OK => dismiss_transient(),
+        IDC_PIN_CODES_BTN => open_pin_codes(None),
+        IDC_PIN2_NOTICE => open_pin_codes(Some(PIN_MODE_CHANGE_PIN2)),
+        IDC_CHOOSE_DOCS | IDC_ADD_DOCS => browse_and_add_documents(),
+        IDC_CLEAR_DOCS => clear_documents(),
+        IDC_FMT_PDF => set_sign_choice(SignChoice::Pdf),
+        IDC_FMT_ASICE => set_sign_choice(SignChoice::AsicE),
+        IDC_SIGN_PIN_EYE => toggle_sign_pin_eye(),
+        IDC_VERIFY_BTN => start_verify_documents(),
+        IDC_SIGN_BTN => start_sign_documents(),
+        IDC_VERIFY_DONE => dismiss_verify_report(),
+        IDC_PIN_BACK => close_pin_codes(),
+        IDC_PIN_SUBMIT => start_pin_execute(),
+        _ if (IDC_PIN_TAB_BASE..tab_end).contains(&id) => {
+            select_pin_mode(usize::from(id - IDC_PIN_TAB_BASE));
+        }
+        _ if (IDC_PIN_EYE_BASE..eye_end).contains(&id) => {
+            toggle_pin_field_eye(usize::from(id - IDC_PIN_EYE_BASE));
+        }
+        _ => {}
+    }
+}
+
+fn on_timer_tick() {
+    poll_inbox();
+
+    let (scan_now, clear_saved) = STATE.with(|cell| {
+        let mut guard = cell.borrow_mut();
+        let Some(state) = guard.as_mut() else {
+            return (false, false);
+        };
+        state.poll_ticks = state.poll_ticks.wrapping_add(1);
+        let scan_now = !state.card_busy && state.poll_ticks.is_multiple_of(READER_SCAN_TICKS);
+        let mut clear_saved = false;
+        if let TransientStatus::Saved { ticks_left, .. } = &mut state.transient {
+            if *ticks_left <= 1 {
+                clear_saved = true;
+            } else {
+                *ticks_left -= 1;
+            }
+        }
+        if clear_saved {
+            state.transient = TransientStatus::None;
+        }
+        (scan_now, clear_saved)
+    });
+
+    if clear_saved {
+        sync_and_relayout();
+    }
+    if scan_now {
+        refresh_readers(false);
+    }
+}
+
+fn poll_inbox() {
+    let mut changed = false;
+    while let Some(item) = inbox_take() {
+        dispatch_inbox(item);
+        changed = true;
+    }
+    if changed {
+        sync_and_relayout();
+    }
+}
+
+fn dispatch_inbox(item: InboxItem) {
+    match item {
+        InboxItem::CardInspected(reader, outcome) => handle_card_inspected(&reader, outcome),
+        InboxItem::PinDone(outcome) => handle_pin_done(outcome),
+        InboxItem::SignDone(signed_files, outcome) => handle_sign_done(&signed_files, outcome),
+        InboxItem::VerifyDone(outcome) => handle_verify_done(outcome),
+    }
+}
+
+fn handle_card_inspected(reader: &str, outcome: Result<Box<identity::IdentityView>, String>) {
+    let mut auto_open_mode: Option<usize> = None;
+    let mut clear_handles: Option<(HWND, [HWND; PIN_FIELD_SLOTS])> = None;
+    STATE.with(|cell| {
+        let mut guard = cell.borrow_mut();
+        let Some(state) = guard.as_mut() else {
+            return;
+        };
+        state.card_busy = false;
+        if state.card.selected_reader.as_deref() != Some(reader) {
+            return;
+        }
+        if let Ok(view) = outcome {
+            let serial = view.serial.clone();
+            let serial_changed = state.card.active_serial.as_deref() != Some(serial.as_str());
+            if serial_changed {
+                state.sign_pin_vis = SecretVisibility::Hidden;
+                state.pin_vis = [SecretVisibility::Hidden; PIN_FIELD_SLOTS];
+                clear_handles = Some((state.main_ctls.sign_pin_edit, state.pin_ctls.edits));
+            }
+            let was_activation = state.card.activation != ActivationRole::Normal;
+            state.card.holder_name = Some(clean_holder_name(&view.holder));
+            state.card.active_serial = Some(serial.clone());
+            state.card.pin_lengths = Some(view.lengths);
+            state.card.activation = if view.awaiting_activation {
+                if view.is_organization {
+                    ActivationRole::OrganizationActivation
+                } else {
+                    ActivationRole::CitizenActivation
+                }
+            } else {
+                ActivationRole::Normal
+            };
+            state.card.pin2_requires_change = view.pin2_requires_change_before_signing;
+            state.card.attention = view.attention;
+            state.card.attempts_footer = view.attempts_footer;
+
+            if view.awaiting_activation {
+                state.view = ActiveView::PinCodes;
+                state.pin_mode = PIN_MODE_ACTIVATE;
+            } else {
+                if was_activation && state.pin_mode == PIN_MODE_ACTIVATE {
+                    state.pin_mode = PIN_MODE_CHANGE_PIN1;
+                    state.view = ActiveView::Main;
+                }
+                if is_attention_critical(view.attention)
+                    && state.card.auto_opened_for_serial.as_deref() != Some(serial.as_str())
+                {
+                    state.card.auto_opened_for_serial = Some(serial);
+                    auto_open_mode = Some(match view.attention {
+                        identity::CardAttention::ResetPin1 => PIN_MODE_RESET_PIN1,
+                        identity::CardAttention::ResetPin2 => PIN_MODE_RESET_PIN2,
+                        _ => PIN_MODE_CHANGE_PIN1,
+                    });
+                }
+            }
+        } else {
+            clear_card_fields(state);
+            state.sign_pin_vis = SecretVisibility::Hidden;
+            state.pin_vis = [SecretVisibility::Hidden; PIN_FIELD_SLOTS];
+            clear_handles = Some((state.main_ctls.sign_pin_edit, state.pin_ctls.edits));
+        }
+    });
+    if let Some((sign_edit, pin_edits)) = clear_handles {
+        set_text(sign_edit, "");
+        apply_password_mask(sign_edit, false);
+        reset_pin_edit_handles(&pin_edits);
+    }
+    if let Some(mode) = auto_open_mode {
+        open_pin_codes(Some(mode));
+    }
+}
+
+fn handle_pin_done(outcome: Result<String, String>) {
+    let reader_to_recheck = STATE.with(|cell| {
+        let mut guard = cell.borrow_mut();
+        let state = guard.as_mut()?;
+        state.card_busy = false;
+        match outcome {
+            Ok(msg) => {
+                state.pin_result_text = msg;
+                state.pin_result_ok = Some(true);
+            }
+            Err(err) => {
+                state.pin_result_text = err;
+                state.pin_result_ok = Some(false);
+            }
+        }
+        state.card.selected_reader.clone()
+    });
+    if let Some(reader) = reader_to_recheck {
+        start_card_inspect(reader);
+    }
+}
+
+fn handle_sign_done(signed_files: &[PathBuf], outcome: Result<String, String>) {
+    let post = STATE.with(|cell| {
+        let mut guard = cell.borrow_mut();
+        let state = guard.as_mut()?;
+        state.card_busy = false;
+        match outcome {
+            Ok(text) => {
+                state.queued_files.retain(|p| !signed_files.contains(p));
+                if state.queued_files.is_empty() {
+                    state.verify_report = None;
+                    state.sign_choice = SignChoice::Pdf;
+                }
+                state.transient = TransientStatus::Saved {
+                    text,
+                    ticks_left: SAVED_BANNER_TICKS,
+                };
+                Some((None, None))
+            }
+            Err(err) => {
+                state.transient = TransientStatus::Error(err);
+                Some((
+                    Some(state.main_ctls.status_ok_btn),
+                    state.card.selected_reader.clone(),
+                ))
+            }
+        }
+    });
+    if let Some((focus_ok, recheck_reader)) = post {
+        if let Some(btn) = focus_ok {
+            let _ = unsafe { SetFocus(Some(btn)) };
+        }
+        if let Some(reader) = recheck_reader {
+            start_card_inspect(reader);
+        }
+    }
+}
+
+fn handle_verify_done(outcome: Result<String, String>) {
+    STATE.with(|cell| {
+        let mut guard = cell.borrow_mut();
+        let Some(state) = guard.as_mut() else {
+            return;
+        };
+        state.card_busy = false;
+        match outcome {
+            Ok(report) => {
+                state.transient = TransientStatus::None;
+                state.verify_report = Some(report);
+            }
+            Err(err) => {
+                state.transient = TransientStatus::Error(err);
+            }
+        }
+    });
+}
+
+fn clear_card_fields(state: &mut AppState) {
+    state.card.holder_name = None;
+    state.card.active_serial = None;
+    state.card.pin_lengths = None;
+    state.card.activation = ActivationRole::Normal;
+    state.card.pin2_requires_change = false;
+    state.card.attention = identity::CardAttention::Ready;
+    state.card.attempts_footer = None;
+    state.card.auto_opened_for_serial = None;
+    if state.view == ActiveView::PinCodes {
+        state.view = ActiveView::Main;
+    }
+}
+
+fn refresh_readers(force: bool) {
+    let found = card::list_readers().unwrap_or_default();
+    let present = identity::present_readers();
+    let phone_available = present.is_empty() && matches!(current_source(), SigningSource::Phone(_));
+
+    let action = STATE.with(|cell| {
+        let mut guard = cell.borrow_mut();
+        let state = guard.as_mut()?;
+        let list_changed = force || state.card.readers != found;
+        if list_changed {
+            state.card.readers.clone_from(&found);
+        }
+        let phone_changed = state.card.phone_signer_available != phone_available;
+        state.card.phone_signer_available = phone_available;
+
+        let previous = state.card.selected_reader.clone();
+        let next_reader = if let Some(ref cur) = previous
+            && found.contains(cur)
+        {
+            Some(cur.clone())
+        } else if let Some(first_present) = present.iter().find(|r| found.contains(r)) {
+            Some(first_present.clone())
+        } else {
+            found.first().cloned()
+        };
+
+        let sel_idx = next_reader
+            .as_ref()
+            .and_then(|r| found.iter().position(|entry| entry == r));
+        let reader_changed = previous != next_reader;
+        state.card.selected_reader.clone_from(&next_reader);
+
+        let combo = state.main_ctls.reader_combo;
+        let card_present_here = next_reader
+            .as_ref()
+            .is_some_and(|r| present.iter().any(|p| p == r));
+
+        // Always wipe typed PINs whenever the selected reader changes or its card leaves.
+        let clear_secrets = if reader_changed || !card_present_here {
+            state.sign_pin_vis = SecretVisibility::Hidden;
+            state.pin_vis = [SecretVisibility::Hidden; PIN_FIELD_SLOTS];
+            Some((state.main_ctls.sign_pin_edit, state.pin_ctls.edits))
+        } else {
+            None
+        };
+
+        if !card_present_here {
+            let had_card = state.card.holder_name.is_some() || state.card.active_serial.is_some();
+            if had_card || reader_changed {
+                clear_card_fields(state);
+            }
+            return Some((
+                combo,
+                list_changed,
+                sel_idx,
+                clear_secrets,
+                None,
+                had_card || reader_changed || list_changed || phone_changed,
+            ));
+        }
+
+        if reader_changed {
+            clear_card_fields(state);
+        }
+        let need_inspect =
+            !state.card_busy && (force || reader_changed || state.card.holder_name.is_none());
+        Some((
+            combo,
+            list_changed,
+            sel_idx,
+            clear_secrets,
+            need_inspect.then_some(next_reader).flatten(),
+            need_inspect || list_changed || phone_changed,
+        ))
+    });
+
+    let Some((combo, list_changed, sel_idx, clear_secrets, inspect_target, changed)) = action
+    else {
+        return;
+    };
+    if list_changed {
+        let _ = send(combo, CB_RESETCONTENT, 0, 0);
+        for reader in &found {
+            combo_add(combo, reader);
+        }
+    }
+    if let Some(idx) = sel_idx {
+        let _ = send(combo, CB_SETCURSEL, idx, 0);
+    }
+    if let Some((pin_edit, pin_edits)) = clear_secrets {
+        set_text(pin_edit, "");
+        apply_password_mask(pin_edit, false);
+        reset_pin_edit_handles(&pin_edits);
+    }
+    if let Some(reader) = inspect_target {
+        start_card_inspect(reader);
+    }
+    if changed {
+        sync_and_relayout();
+    }
+}
+
+fn on_reader_selected() {
+    let combo = STATE.with(|cell| cell.borrow().as_ref().map(|s| s.main_ctls.reader_combo));
+    let Some(combo) = combo else {
+        return;
+    };
+    let Ok(idx) = usize::try_from(send(combo, CB_GETCURSEL, 0, 0)) else {
+        return;
+    };
+    let chosen = STATE.with(|cell| {
+        let mut guard = cell.borrow_mut();
+        let state = guard.as_mut()?;
+        let reader = state.card.readers.get(idx)?.clone();
+        if state.card.selected_reader.as_deref() == Some(reader.as_str()) {
+            return None;
+        }
+        state.card.selected_reader = Some(reader.clone());
+        state.sign_pin_vis = SecretVisibility::Hidden;
+        state.pin_vis = [SecretVisibility::Hidden; PIN_FIELD_SLOTS];
+        clear_card_fields(state);
+        Some((reader, state.main_ctls.sign_pin_edit, state.pin_ctls.edits))
+    });
+    if let Some((reader, pin_edit, pin_edits)) = chosen {
+        set_text(pin_edit, "");
+        apply_password_mask(pin_edit, false);
+        reset_pin_edit_handles(&pin_edits);
+        start_card_inspect(reader);
+        sync_and_relayout();
+    }
+}
+
+fn start_card_inspect(reader: String) {
+    let started = STATE.with(|cell| {
+        let mut guard = cell.borrow_mut();
+        let Some(state) = guard.as_mut() else {
+            return false;
+        };
+        if state.card_busy {
+            return false;
+        }
+        state.card_busy = true;
+        true
+    });
+    if !started {
+        return;
+    }
+    std::thread::spawn(move || {
+        let outcome = identity::read_identity_view(&reader).map(Box::new);
+        inbox_post(InboxItem::CardInspected(reader, outcome));
+    });
+}
+
+fn on_drop_files(hdrop: HDROP) {
+    let count = unsafe { DragQueryFileW(hdrop, QUERY_DROP_COUNT_SENTINEL, None) };
+    let mut dropped = Vec::new();
+    for index in 0..count {
+        let len = unsafe { DragQueryFileW(hdrop, index, None) };
+        if len == 0 {
+            continue;
+        }
+        let mut buf = vec![0u16; usize::try_from(len).unwrap_or(0).saturating_add(1)];
+        let copied = unsafe { DragQueryFileW(hdrop, index, Some(&mut buf)) };
+        if copied > 0 {
+            let path = PathBuf::from(OsString::from_wide(
+                &buf[..usize::try_from(copied).unwrap_or(0)],
+            ));
+            if path.is_file() {
+                dropped.push(path);
+            }
+        }
+    }
+    unsafe { DragFinish(hdrop) };
+    if !dropped.is_empty() {
+        add_documents(dropped);
+    }
+}
+
+fn browse_and_add_documents() {
+    let owner = STATE.with(|cell| cell.borrow().as_ref().map(|state| state.main));
+    let Some(owner) = owner else {
+        return;
+    };
+    let mut buffer = vec![0u16; OPEN_FILE_BUFFER_LEN];
+    let filter = utf16_nul(OPEN_FILE_FILTER);
+    let mut dialog = OPENFILENAMEW {
+        lStructSize: u32::try_from(size_of::<OPENFILENAMEW>()).unwrap_or(u32::MAX),
+        hwndOwner: owner,
+        lpstrFilter: PCWSTR(filter.as_ptr()),
+        lpstrFile: PWSTR(buffer.as_mut_ptr()),
+        nMaxFile: u32::try_from(buffer.len()).unwrap_or(u32::MAX),
+        Flags: OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_ALLOWMULTISELECT | OFN_EXPLORER,
+        ..OPENFILENAMEW::default()
+    };
+    if !unsafe { GetOpenFileNameW(&raw mut dialog) }.as_bool() {
+        return;
+    }
+    let paths = parse_open_file_buffer(&buffer);
+    if !paths.is_empty() {
+        add_documents(paths);
+    }
+}
+
+fn parse_open_file_buffer(buffer: &[u16]) -> Vec<PathBuf> {
+    let mut parts: Vec<OsString> = Vec::new();
+    let mut start = 0usize;
+    while start < buffer.len() {
+        let Some(rel_end) = buffer[start..].iter().position(|&ch| ch == 0) else {
+            break;
+        };
+        if rel_end == 0 {
+            break;
+        }
+        parts.push(OsString::from_wide(&buffer[start..start + rel_end]));
+        start += rel_end + 1;
+    }
+    match parts.as_slice() {
+        [] => Vec::new(),
+        [single] => vec![PathBuf::from(single)],
+        [dir, rest @ ..] => {
+            let base = Path::new(dir);
+            rest.iter().map(|name| base.join(name)).collect()
+        }
+    }
+}
+
+fn add_documents(paths: Vec<PathBuf>) {
+    STATE.with(|cell| {
+        let mut guard = cell.borrow_mut();
+        let Some(state) = guard.as_mut() else {
+            return;
+        };
+        for path in paths {
+            if !state.queued_files.contains(&path) {
+                state.queued_files.push(path);
+            }
+        }
+        if matches!(state.transient, TransientStatus::Saved { .. }) {
+            state.transient = TransientStatus::None;
+        }
+        if !can_choose_pades(&state.queued_files) {
+            state.sign_choice = SignChoice::AsicE;
+        }
+    });
+    sync_and_relayout();
+}
+
+fn clear_documents() {
+    let pin_edit = STATE.with(|cell| {
+        let mut guard = cell.borrow_mut();
+        let state = guard.as_mut()?;
+        state.queued_files.clear();
+        state.verify_report = None;
+        state.sign_choice = SignChoice::Pdf;
+        if matches!(state.transient, TransientStatus::Saved { .. }) {
+            state.transient = TransientStatus::None;
+        }
+        Some(state.main_ctls.sign_pin_edit)
+    });
+    if let Some(edit) = pin_edit {
+        set_text(edit, "");
+    }
+    sync_and_relayout();
+}
+
+fn set_sign_choice(choice: SignChoice) {
+    STATE.with(|cell| {
+        if let Some(state) = cell.borrow_mut().as_mut() {
+            state.sign_choice = choice;
+        }
+    });
+    sync_and_relayout();
+}
+
+fn toggle_sign_pin_eye() {
+    let target = STATE.with(|cell| {
+        let mut guard = cell.borrow_mut();
+        let state = guard.as_mut()?;
+        state.sign_pin_vis = state.sign_pin_vis.toggle();
+        Some((
+            state.main_ctls.sign_pin_edit,
+            state.main_ctls.sign_pin_eye,
+            state.sign_pin_vis.is_revealed(),
+        ))
+    });
+    if let Some((edit, eye, revealed)) = target {
+        apply_password_mask(edit, revealed);
+        let _ = unsafe { InvalidateRect(Some(eye), None, false) };
+    }
+}
+
+fn dismiss_transient() {
+    STATE.with(|cell| {
+        if let Some(state) = cell.borrow_mut().as_mut() {
+            state.transient = TransientStatus::None;
+        }
+    });
+    sync_and_relayout();
+}
+
+fn dismiss_verify_report() {
+    STATE.with(|cell| {
+        if let Some(state) = cell.borrow_mut().as_mut() {
+            state.verify_report = None;
+        }
+    });
+    sync_and_relayout();
+}
+
+fn open_pin_codes(explicit_mode: Option<usize>) {
+    let edits = STATE.with(|cell| {
+        let mut guard = cell.borrow_mut();
+        let state = guard.as_mut()?;
+        state.view = ActiveView::PinCodes;
+        if state.card.activation != ActivationRole::Normal {
+            state.pin_mode = PIN_MODE_ACTIVATE;
+        } else if let Some(mode) = explicit_mode {
+            state.pin_mode = mode;
+        } else {
+            state.pin_mode = match state.card.attention {
+                identity::CardAttention::ChangePin2BeforeSigning => PIN_MODE_CHANGE_PIN2,
+                identity::CardAttention::ResetPin1 => PIN_MODE_RESET_PIN1,
+                identity::CardAttention::ResetPin2 => PIN_MODE_RESET_PIN2,
+                _ => PIN_MODE_CHANGE_PIN1,
+            };
+        }
+        state.pin_result_text.clear();
+        state.pin_result_ok = None;
+        state.pin_vis = [SecretVisibility::Hidden; PIN_FIELD_SLOTS];
+        Some(state.pin_ctls.edits)
+    });
+    if let Some(edits) = edits {
+        reset_pin_edit_handles(&edits);
+    }
+    sync_and_relayout();
+}
+
+fn close_pin_codes() {
+    let edits = STATE.with(|cell| {
+        let mut guard = cell.borrow_mut();
+        let state = guard.as_mut()?;
+        if state.card.activation != ActivationRole::Normal {
+            return None;
+        }
+        state.pin_vis = [SecretVisibility::Hidden; PIN_FIELD_SLOTS];
+        state.pin_result_text.clear();
+        state.pin_result_ok = None;
+        state.view = ActiveView::Main;
+        Some(state.pin_ctls.edits)
+    });
+    if let Some(edits) = edits {
+        reset_pin_edit_handles(&edits);
+    }
+    sync_and_relayout();
+}
+
+fn select_pin_mode(mode: usize) {
+    let edits = STATE.with(|cell| {
+        let mut guard = cell.borrow_mut();
+        let state = guard.as_mut()?;
+        if state.card.activation != ActivationRole::Normal || mode >= PIN_TAB_SLOTS {
+            return None;
+        }
+        state.pin_mode = mode;
+        state.pin_result_text.clear();
+        state.pin_result_ok = None;
+        state.pin_vis = [SecretVisibility::Hidden; PIN_FIELD_SLOTS];
+        Some(state.pin_ctls.edits)
+    });
+    if let Some(edits) = edits {
+        reset_pin_edit_handles(&edits);
+    }
+    sync_and_relayout();
+}
+
+fn toggle_pin_field_eye(idx: usize) {
+    let target = STATE.with(|cell| {
+        let mut guard = cell.borrow_mut();
+        let state = guard.as_mut()?;
+        if idx >= PIN_FIELD_SLOTS {
+            return None;
+        }
+        state.pin_vis[idx] = state.pin_vis[idx].toggle();
+        Some((
+            state.pin_ctls.edits[idx],
+            state.pin_ctls.eyes[idx],
+            state.pin_vis[idx].is_revealed(),
+        ))
+    });
+    if let Some((edit, eye, revealed)) = target {
+        apply_password_mask(edit, revealed);
+        let _ = unsafe { InvalidateRect(Some(eye), None, false) };
+    }
+}
+
+fn reset_pin_edit_handles(edits: &[HWND; PIN_FIELD_SLOTS]) {
+    for &edit in edits {
+        set_text(edit, "");
+        apply_password_mask(edit, false);
+    }
+}
+
+fn start_pin_execute() {
+    let snapshot = STATE.with(|cell| {
+        let mut guard = cell.borrow_mut();
+        let state = guard.as_mut()?;
+        if state.card_busy {
+            return None;
+        }
+        let reader = state.card.selected_reader.clone()?;
+        let serial = state.card.active_serial.clone()?;
+        let lengths = state.card.pin_lengths?;
+        let mode = state.pin_mode;
+        let field_count = pin::FIELDS[mode]
+            .iter()
+            .filter(|label| !label.is_empty())
+            .count();
+        state.pin_vis = [SecretVisibility::Hidden; PIN_FIELD_SLOTS];
+        Some((
+            reader,
+            serial,
+            lengths,
+            mode,
+            field_count,
+            state.pin_ctls.edits,
+        ))
+    });
+    let Some((reader, serial, lengths, mode, field_count, edits)) = snapshot else {
+        return;
+    };
+    let buffers: Vec<Vec<u8>> = edits[..field_count]
+        .iter()
+        .map(|&edit| edit_secret(edit))
+        .collect();
+    reset_pin_edit_handles(&edits);
+
+    let job = match pin::prepare(mode, buffers, &lengths) {
+        Ok(job) => job,
+        Err(error) => {
+            STATE.with(|cell| {
+                if let Some(state) = cell.borrow_mut().as_mut() {
+                    state.pin_result_text = error;
+                    state.pin_result_ok = Some(false);
+                }
+            });
+            sync_and_relayout();
+            return;
+        }
+    };
+    STATE.with(|cell| {
+        if let Some(state) = cell.borrow_mut().as_mut() {
+            state.card_busy = true;
+            state.pin_result_text = String::from("Working…");
+            state.pin_result_ok = None;
+        }
+    });
+    sync_and_relayout();
+    std::thread::spawn(move || {
+        let outcome = pin::run_job(job, &reader, &serial);
+        inbox_post(InboxItem::PinDone(outcome));
+    });
+}
+
+fn start_sign_documents() {
+    let snapshot = STATE.with(|cell| {
+        let mut guard = cell.borrow_mut();
+        let state = guard.as_mut()?;
+        if state.card_busy
+            || matches!(state.transient, TransientStatus::Error(_))
+            || state.queued_files.is_empty()
+        {
+            return None;
+        }
+        let files = state.queued_files.clone();
+        let use_asice = state.sign_choice == SignChoice::AsicE || !can_choose_pades(&files);
+        let pin2_blocked = state.card.pin2_requires_change;
+        let reader = state.card.selected_reader.clone();
+        let serial = state.card.active_serial.clone();
+        state.sign_pin_vis = SecretVisibility::Hidden;
+        Some((
+            files,
+            use_asice,
+            pin2_blocked,
+            reader,
+            serial,
+            state.main_ctls.sign_pin_edit,
+        ))
+    });
+    let Some((files, use_asice, pin2_blocked, active_reader, active_serial, sign_pin_edit)) =
         snapshot
     else {
         return;
     };
-    let readers = card::list_readers().unwrap_or_default();
-    if force || readers != prior {
-        send(list, LB_RESETCONTENT, 0, 0);
-        for name in &readers {
-            list_add(list, name);
-        }
-        STATE.with(|cell| {
-            if let Some(state) = cell.borrow_mut().as_mut() {
-                state.last_readers.clone_from(&readers);
-            }
-        });
-    }
-    let selected = list_selection(list).or_else(|| readers.first().cloned());
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |elapsed| elapsed.as_millis());
-    let stale = now.saturating_sub(last_poll) >= ATR_POLL_MS;
-    // Card operations hold the card exclusively; a shared ATR poll
-    // alongside one would collide, so ATR snapshots pause while busy.
-    if !busy && (force || stale || selected != last_detail_for) {
-        if let Some(name) = selected.clone() {
-            match card::reader_atr_hex(&name) {
-                Ok(atr) => {
-                    set_tint(detail_reader, PRIMARY);
-                    set_text(detail_reader, &name);
-                    set_tint(detail_atr, INK);
-                    set_text(detail_atr, &atr);
-                }
-                Err(error) => {
-                    set_tint(detail_reader, PRIMARY);
-                    set_text(detail_reader, &name);
-                    set_tint(detail_atr, ERROR);
-                    set_text(detail_atr, &error);
-                }
-            }
-        } else {
-            set_tint(detail_reader, GRAY);
-            set_text(detail_reader, "No readers found.");
-            set_tint(detail_atr, GRAY);
-            set_text(detail_atr, "—");
-        }
-        STATE.with(|cell| {
-            if let Some(state) = cell.borrow_mut().as_mut() {
-                state.last_detail_for = selected;
-                state.last_atr_poll_ms = now;
-            }
-        });
-    }
-    if readers.is_empty() {
-        set_text(statusbar, "No smart-card readers.");
-    } else {
-        set_text(statusbar, &format!("{} reader(s).", readers.len()));
-    }
-}
+    let mut raw_pin = Zeroizing::new(edit_secret(sign_pin_edit));
+    set_text(sign_pin_edit, "");
+    apply_password_mask(sign_pin_edit, false);
 
-/// Start an identity read on a worker thread; the refresh timer
-/// picks the result up from `INBOX`. Runs on the main thread only.
-fn start_identity_read() {
-    let snapshot = STATE.with(|cell| {
-        cell.borrow()
-            .as_ref()
-            .map(|state| (state.card_busy, state.last_detail_for.clone()))
-    });
-    let Some((busy, selected)) = snapshot else {
-        return;
-    };
-    if busy {
-        return;
-    }
-    let reader = selected.or_else(identity::first_present_reader);
-    let Some(reader) = reader else {
-        set_identity_status("No card present.", ERROR);
-        return;
-    };
-    set_identity_status("Reading card identity...", GRAY);
-    set_card_busy(true);
-    std::thread::spawn(move || {
-        let outcome = identity::read_identity_view(&reader);
-        inbox_post(InboxItem::Identity(outcome));
-    });
-}
-
-/// Read identity plus the eMRTD photo on a worker thread; the
-/// refresh timer picks the panel up from `INBOX`. The CAN is
-/// parsed and wiped on the main thread; only the typed `Can`
-/// crosses to the worker. Runs on the main thread only.
-fn start_photo_read() {
-    let snapshot = STATE.with(|cell| {
-        cell.borrow().as_ref().map(|state| {
-            (
-                state.identity_can,
-                state.card_busy,
-                state.last_detail_for.clone(),
-            )
-        })
-    });
-    let Some((can_edit, busy, selected)) = snapshot else {
-        return;
-    };
-    if busy {
-        return;
-    }
-    let reader = selected.or_else(identity::first_present_reader);
-    let Some(reader) = reader else {
-        set_identity_status("No card present.", ERROR);
-        return;
-    };
-    let can = match identity::parse_can(edit_secret(can_edit)) {
-        Ok(can) => can,
-        Err(error) => {
-            set_identity_status(&error, ERROR);
+    let source = current_source();
+    if matches!(source, SigningSource::Reader) {
+        if pin2_blocked {
+            set_transient_error(PIN2_CHANGE_NOTICE.to_owned());
             return;
         }
+        if active_serial.as_deref().is_none_or(str::is_empty) {
+            set_transient_error(String::from("Reading card status. Try again in a moment."));
+            return;
+        }
+    }
+
+    let pin = match source {
+        SigningSource::Reader => match PinBytes::new(std::mem::take(&mut *raw_pin)) {
+            Ok(pin) => Some(pin),
+            Err(error) => {
+                set_transient_error(format!("Signature PIN 2 rejected: {error}"));
+                return;
+            }
+        },
+        SigningSource::Phone(_) => None,
     };
-    set_identity_status("Reading identity and photo...", GRAY);
-    set_card_busy(true);
+    drop(raw_pin);
+
+    let language = user_interface_language();
+    STATE.with(|cell| {
+        if let Some(state) = cell.borrow_mut().as_mut() {
+            state.card_busy = true;
+            state.transient = TransientStatus::Busy(String::from("Signing document…"));
+        }
+    });
+    sync_and_relayout();
+
     std::thread::spawn(move || {
-        let outcome = match identity::read_identity_view(&reader) {
-            Ok(view) => {
-                let photo = identity::read_photo_saved(&reader, can);
-                Ok((view, photo))
-            }
-            Err(error) => Err(error),
-        };
-        inbox_post(InboxItem::IdentityPhoto(outcome));
-    });
-}
-
-fn handle_identity_outcome(outcome: Result<identity::IdentityView, String>) {
-    match outcome {
-        Ok(view) => {
-            fill_identity_rows(&view);
-            apply_card_health(
-                Some(view.reader.clone()),
-                Some(view.serial.clone()),
-                view.pin2_requires_change_before_signing,
-                view.attention,
-            );
-            let notice = view.attention.notice();
-            let color = if view.attention == identity::CardAttention::ChangePin2BeforeSigning {
-                WARNING
-            } else if notice.is_empty() {
-                INK
-            } else {
-                ERROR
-            };
-            set_identity_status(notice, color);
-        }
-        Err(error) => {
-            apply_card_health(None, None, false, identity::CardAttention::Ready);
-            set_identity_status(&error, ERROR);
-        }
-    }
-    set_card_busy(false);
-}
-
-fn handle_pin_status_outcome(outcome: Result<pin::PinStatusView, String>) {
-    match outcome {
-        Ok(view) => {
-            fill_pin_rows(&view);
-            set_pin_lengths(Some(view.lengths));
-            apply_card_health(
-                Some(view.reader.clone()),
-                Some(view.serial.clone()),
-                view.pin2_requires_change_before_signing,
-                view.attention,
-            );
-            apply_pin_attention(&view);
-        }
-        Err(error) => {
-            set_pin_lengths(None);
-            apply_card_health(None, None, false, identity::CardAttention::Ready);
-            set_pin_status_msg(&error, ERROR);
-        }
-    }
-    set_card_busy(false);
-}
-
-fn poll_inbox() {
-    while let Some(item) = inbox_take() {
-        dispatch_inbox_item(item);
-    }
-}
-
-fn dispatch_inbox_item(item: InboxItem) {
-    match item {
-        InboxItem::Identity(outcome) => handle_identity_outcome(outcome),
-        InboxItem::IdentityPhoto(outcome) => {
-            match outcome {
-                Ok((view, photo)) => {
-                    fill_identity_rows(&view);
-                    apply_card_health(
-                        Some(view.reader.clone()),
-                        Some(view.serial.clone()),
-                        view.pin2_requires_change_before_signing,
-                        view.attention,
-                    );
-                    match photo {
-                        Ok(outcome) => show_photo_result(&outcome),
-                        Err(error) => {
-                            set_identity_status(&error, ERROR);
-                        }
-                    }
-                }
-                Err(error) => set_identity_status(&error, ERROR),
-            }
-            set_card_busy(false);
-        }
-        InboxItem::PinStatus(outcome) => handle_pin_status_outcome(outcome),
-        InboxItem::PinOp(text, ok) => {
-            set_pin_result(&text, Some(ok));
-            set_card_busy(false);
-            // Card-side counters changed; re-read the status pane.
-            start_pin_status();
-        }
-        InboxItem::DocSign(text) => {
-            set_doc_result(&text);
-            set_card_busy(false);
-        }
-        InboxItem::DocVerify(text) => {
-            set_verify_result(&text);
-            set_card_busy(false);
-        }
-        InboxItem::PairStatus(status) => {
-            set_remote_status(&status);
-        }
-        InboxItem::PairDone(text, ok) => {
-            set_remote_status(&text);
-            set_card_busy(false);
-            STATE.with(|cell| {
-                if let Some(state) = cell.borrow_mut().as_mut() {
-                    state.pair_cancel = None;
-                }
-            });
-            if ok {
-                refresh_remote_devices();
-                info(&text);
-            }
-        }
-    }
-}
-
-fn fill_identity_rows(view: &identity::IdentityView) {
-    let rows = STATE.with(|cell| cell.borrow().as_ref().map(|state| state.identity_rows));
-    let Some(rows) = rows else {
-        return;
-    };
-    set_tint(rows[0], PRIMARY);
-    set_text(rows[0], &view.reader);
-    set_tint(rows[1], INK);
-    set_text(rows[1], &view.serial);
-    set_tint(rows[2], PRIMARY);
-    set_text(rows[2], &view.holder);
-    set_tint(rows[3], INK);
-    set_text(rows[3], &view.card);
-    set_tint(rows[4], INK);
-    set_text(rows[4], &view.activation);
-    for (slot, state) in [(5, &view.pin1), (6, &view.pin2), (7, &view.puk)] {
-        set_tint(rows[slot], state_color(state.kind));
-        set_text(rows[slot], &state.text);
-    }
-}
-
-fn fill_pin_rows(view: &pin::PinStatusView) {
-    let rows = STATE.with(|cell| cell.borrow().as_ref().map(|state| state.pin_rows));
-    let Some(rows) = rows else {
-        return;
-    };
-    set_tint(rows[0], PRIMARY);
-    set_text(rows[0], &view.holder);
-    set_tint(rows[1], INK);
-    set_text(rows[1], &view.serial);
-    for (slot, state) in [(2, &view.pin1), (3, &view.pin2), (4, &view.puk)] {
-        set_tint(rows[slot], state_color(state.kind));
-        set_text(rows[slot], &state.text);
-    }
-}
-
-fn set_identity_status(text: &str, color: u32) {
-    let target = STATE.with(|cell| cell.borrow().as_ref().map(|state| state.identity_status));
-    if let Some(status) = target {
-        set_tint(status, color);
-        set_text(status, text);
-    }
-}
-
-fn set_pin_lengths(lengths: Option<CardPinLengths>) {
-    STATE.with(|cell| {
-        if let Some(state) = cell.borrow_mut().as_mut() {
-            state.pin_lengths = lengths;
-        }
-    });
-}
-
-fn apply_card_health(
-    reader: Option<String>,
-    serial: Option<String>,
-    pin2_requires_change: bool,
-    attention: identity::CardAttention,
-) {
-    let handles = STATE.with(|cell| {
-        let mut guard = cell.borrow_mut();
-        let state = guard.as_mut()?;
-        let binding_changed = state.active_reader != reader || state.active_serial != serial;
-        if binding_changed {
-            state.last_pin_attention = None;
-        }
-        state.active_reader = reader;
-        state.active_serial = serial;
-        state.pin2_requires_change = pin2_requires_change;
-        state.card_attention = attention;
-        Some((
-            binding_changed,
-            state.doc_pin,
-            state.pin_fields,
-            state.doc_sign_btn,
-            state.doc_open_pins_btn,
-            state.doc_notice,
-        ))
-    });
-    let Some((binding_changed, doc_pin, pin_fields, sign_btn, open_pins_btn, notice_hwnd)) =
-        handles
-    else {
-        return;
-    };
-    if binding_changed {
-        set_text(doc_pin, "");
-        for field in pin_fields {
-            set_text(field, "");
-        }
-    }
-    let phone_signing = matches!(current_source(), SigningSource::Phone(_));
-    let local_blocked =
-        !phone_signing && (pin2_requires_change || attention == identity::CardAttention::ResetPin2);
-    let show_open_pins = local_blocked;
-    let _ = unsafe { ShowWindow(sign_btn, if local_blocked { SW_HIDE } else { SW_SHOW }) };
-    let _ = unsafe {
-        ShowWindow(
-            open_pins_btn,
-            if show_open_pins { SW_SHOW } else { SW_HIDE },
-        )
-    };
-    if phone_signing {
-        set_text(notice_hwnd, "");
-    } else if matches!(
-        attention,
-        identity::CardAttention::UseOtherSoftware | identity::CardAttention::ResetPin2
-    ) {
-        set_tint(notice_hwnd, ERROR);
-        set_text(notice_hwnd, attention.notice());
-    } else if pin2_requires_change {
-        set_tint(notice_hwnd, WARNING);
-        set_text(notice_hwnd, PIN2_CHANGE_NOTICE);
-    } else {
-        set_text(notice_hwnd, "");
-    }
-}
-
-fn apply_pin_attention(view: &pin::PinStatusView) {
-    let key = (
-        view.serial.clone(),
-        view.attention,
-        view.pin2_requires_change_before_signing,
-    );
-    let controls = STATE.with(|cell| {
-        let mut guard = cell.borrow_mut();
-        let state = guard.as_mut()?;
-        let should_suggest = state.last_pin_attention.as_ref() != Some(&key);
-        if should_suggest {
-            state.last_pin_attention = Some(key);
-        }
-        Some((
-            should_suggest,
-            state.pin_mode,
-            state.pin_labels,
-            state.pin_fields,
-        ))
-    });
-    let (msg, color, suggested) = match view.attention {
-        identity::CardAttention::UseOtherSoftware => (
-            view.attention.notice(),
-            ERROR,
-            view.pin2_requires_change_before_signing
-                .then_some(PIN_MODE_CHANGE_PIN2),
-        ),
-        identity::CardAttention::ResetPin1 => {
-            (view.attention.notice(), ERROR, Some(PIN_MODE_UNBLOCK_PIN1))
-        }
-        identity::CardAttention::ResetPin2 => {
-            (view.attention.notice(), ERROR, Some(PIN_MODE_UNBLOCK_PIN2))
-        }
-        identity::CardAttention::ChangePin2BeforeSigning => {
-            (PIN2_CHANGE_NOTICE, WARNING, Some(PIN_MODE_CHANGE_PIN2))
-        }
-        identity::CardAttention::Ready => ("", INK, None),
-    };
-    set_pin_status_msg(msg, color);
-    if let Some((true, mode, labels, fields)) = controls
-        && let Some(target_mode) = suggested
-    {
-        send(mode, CB_SETCURSEL, target_mode, 0);
-        pin_apply_mode(&labels, &fields, target_mode);
-    }
-}
-
-fn open_pin_codes_for_pin2() {
-    select_page(PIN_TAB_INDEX);
-    let controls = STATE.with(|cell| {
-        cell.borrow().as_ref().map(|state| {
-            let target_mode = if state.card_attention == identity::CardAttention::ResetPin2 {
-                PIN_MODE_UNBLOCK_PIN2
-            } else {
-                PIN_MODE_CHANGE_PIN2
-            };
-            (
-                target_mode,
-                state.pin_mode,
-                state.pin_labels,
-                state.pin_fields,
-            )
-        })
-    });
-    if let Some((target_mode, mode, labels, fields)) = controls {
-        send(mode, CB_SETCURSEL, target_mode, 0);
-        pin_apply_mode(&labels, &fields, target_mode);
-    }
-    start_pin_status();
-}
-
-fn set_pin_status_msg(text: &str, color: u32) {
-    let target = STATE.with(|cell| cell.borrow().as_ref().map(|state| state.pin_status_msg));
-    if let Some(msg) = target {
-        set_tint(msg, color);
-        set_text(msg, text);
-    }
-}
-
-fn set_pin_result(text: &str, ok: Option<bool>) {
-    STATE.with(|cell| {
-        if let Some(state) = cell.borrow_mut().as_mut() {
-            state.pin_result_ok = ok;
-        }
-    });
-    let target = STATE.with(|cell| cell.borrow().as_ref().map(|state| state.pin_result));
-    if let Some(result) = target {
-        set_text(result, text);
-    }
-}
-
-fn show_photo_result(outcome: &identity::PhotoOutcome) {
-    set_identity_status(&outcome.report, GRAY);
-    let caption = STATE.with(|cell| cell.borrow().as_ref().map(|state| state.photo_caption));
-    let Some(caption) = caption else {
-        return;
-    };
-    if let Some(jpeg) = outcome.display_jpeg.as_ref() {
-        if load_photo_bitmap(jpeg) {
-            set_tint(caption, GRAY);
-            set_text(caption, "Card photo");
-        } else {
-            set_tint(caption, ERROR);
-            set_text(caption, "Photo display failed");
-        }
-    } else {
-        set_tint(caption, GRAY);
-        set_text(caption, "No displayable photo");
-    }
-}
-
-/// Load a JPEG held in memory into the photo well, scaled to fit 150x190 on a
-/// white ground. Any failure leaves the previous bitmap and
-/// reports `false`. Main thread only.
-#[allow(
-    clippy::cast_precision_loss,
-    clippy::cast_possible_truncation,
-    reason = "photo-well geometry: dimensions are small positive pixel counts, exactly representable in f32, and the float-to-int scale factors saturate rather than wrap"
-)]
-fn load_photo_bitmap(jpeg: &[u8]) -> bool {
-    const W: i32 = 150;
-    const H: i32 = 190;
-    let target = STATE.with(|cell| cell.borrow().as_ref().map(|state| state.photo));
-    let Some(well) = target else {
-        return false;
-    };
-    unsafe {
-        let Some(stream) = SHCreateMemStream(Some(jpeg)) else {
-            return false;
-        };
-        let mut bitmap: *mut GpBitmap = std::ptr::null_mut();
-        if GdipCreateBitmapFromStream(&stream, &raw mut bitmap).0 != 0 || bitmap.is_null() {
-            return false;
-        }
-        let image = bitmap.cast::<GpImage>();
-        let (mut w, mut h) = (0.0f32, 0.0f32);
-        if GdipGetImageDimension(image, &raw mut w, &raw mut h).0 != 0 || w <= 0.0 || h <= 0.0 {
-            GdipDisposeImage(image);
-            return false;
-        }
-        let scale = ((W as f32) / w).min((H as f32) / h);
-        let dw = (w * scale) as i32;
-        let dh = (h * scale) as i32;
-        let dx = (W - dw) / 2;
-        let dy = (H - dh) / 2;
-        let hdc = GetDC(Some(well));
-        if hdc.0.is_null() {
-            GdipDisposeImage(image);
-            return false;
-        }
-        let mem = CreateCompatibleDC(Some(hdc));
-        let hbmp = CreateCompatibleBitmap(hdc, W, H);
-        ReleaseDC(Some(well), hdc);
-        if mem.0.is_null() || hbmp.0.is_null() {
-            if !mem.0.is_null() {
-                let _ = DeleteDC(mem);
-            }
-            if !hbmp.0.is_null() {
-                let _ = DeleteObject(HGDIOBJ(hbmp.0));
-            }
-            GdipDisposeImage(image);
-            return false;
-        }
-        let previous = SelectObject(mem, HGDIOBJ(hbmp.0));
-        let mut graphics: *mut GpGraphics = std::ptr::null_mut();
-        let mut ok = GdipCreateFromHDC(mem, &raw mut graphics).0 == 0 && !graphics.is_null();
-        if ok {
-            ok = GdipGraphicsClear(graphics, 0xFFFF_FFFF).0 == 0
-                && GdipDrawImageRectI(graphics, image, dx, dy, dw, dh).0 == 0;
-            GdipDeleteGraphics(graphics);
-        }
-        GdipDisposeImage(image);
-        SelectObject(mem, previous);
-        let _ = DeleteDC(mem);
-        if !ok {
-            let _ = DeleteObject(HGDIOBJ(hbmp.0));
-            return false;
-        }
-        send(well, STM_SETIMAGE, IMAGE_BITMAP.0 as usize, hbmp.0 as isize);
-        STATE.with(|cell| {
-            if let Some(state) = cell.borrow_mut().as_mut() {
-                let prev = std::mem::replace(&mut state.photo_hbmp, hbmp);
-                if !prev.0.is_null() {
-                    let _ = DeleteObject(HGDIOBJ(prev.0));
-                }
-            }
-        });
-        true
-    }
-}
-
-fn set_card_busy(busy: bool) {
-    STATE.with(|cell| {
-        if let Some(state) = cell.borrow_mut().as_mut() {
-            state.card_busy = busy;
-        }
-    });
-}
-
-/// Apply a PIN mode's field labels, hiding unused rows and wiping
-/// any typed-but-unexecuted secrets from the fields.
-fn pin_apply_mode(labels: &[HWND; 5], fields: &[HWND; 5], index: usize) {
-    let Some(row) = pin::FIELDS.get(index) else {
-        return;
-    };
-    for (slot, label) in row.iter().enumerate() {
-        let show = !label.is_empty();
-        set_text(labels[slot], label);
-        set_text(fields[slot], "");
-        let _ = unsafe { ShowWindow(labels[slot], if show { SW_SHOW } else { SW_HIDE }) };
-        let _ = unsafe { ShowWindow(fields[slot], if show { SW_SHOW } else { SW_HIDE }) };
-    }
-}
-
-fn pin_mode_changed() {
-    let snapshot = STATE.with(|cell| {
-        cell.borrow()
-            .as_ref()
-            .map(|state| (state.pin_mode, state.pin_labels, state.pin_fields))
-    });
-    let Some((mode, labels, fields)) = snapshot else {
-        return;
-    };
-    let index = send(mode, CB_GETCURSEL, 0, 0);
-    if index < 0 {
-        return;
-    }
-    pin_apply_mode(&labels, &fields, usize::try_from(index).unwrap_or(0));
-}
-
-/// Read a password field into a digit buffer. Non-`u8` units
-/// degrade to `b'?'` (rejected downstream as non-digits); the
-/// window buffer is wiped before return, and the caller moves the
-/// bytes into a zeroizing `PinBytes` as the next step.
-fn edit_secret(edit: HWND) -> Vec<u8> {
-    let mut buffer = [0u16; 64];
-    let copied = send(edit, WM_GETTEXT, buffer.len(), buffer.as_mut_ptr() as isize);
-    let mut out = Vec::new();
-    if copied > 0 {
-        out.reserve(usize::try_from(copied).unwrap_or(0));
-        for unit in buffer.iter().take(usize::try_from(copied).unwrap_or(0)) {
-            out.push(u8::try_from(*unit).unwrap_or(b'?'));
-        }
-    }
-    buffer.zeroize();
-    out
-}
-
-/// Read PIN statuses on a worker thread; the refresh timer picks
-/// the panel up from `INBOX`. Runs on the main thread only.
-fn start_pin_status() {
-    let snapshot = STATE.with(|cell| {
-        cell.borrow()
-            .as_ref()
-            .map(|state| (state.card_busy, state.last_detail_for.clone()))
-    });
-    let Some((busy, selected)) = snapshot else {
-        return;
-    };
-    if busy {
-        return;
-    }
-    let reader = selected.or_else(identity::first_present_reader);
-    let Some(reader) = reader else {
-        set_pin_status_msg("No card present.", ERROR);
-        return;
-    };
-    set_pin_status_msg("Reading PIN status...", GRAY);
-    set_card_busy(true);
-    std::thread::spawn(move || {
-        let outcome = pin::read_status_view(&reader);
-        inbox_post(InboxItem::PinStatus(outcome));
-    });
-}
-
-/// Validate the visible fields locally, then run the PIN operation
-/// on a worker thread. Runs on the main thread only.
-fn start_pin_execute() {
-    let snapshot = STATE.with(|cell| {
-        cell.borrow().as_ref().map(|state| {
-            (
-                state.pin_mode,
-                state.pin_fields,
-                state.card_busy,
-                state.last_detail_for.clone(),
-                state.pin_lengths,
-                state.active_reader.clone(),
-                state.active_serial.clone(),
-            )
-        })
-    });
-    let Some((mode, fields, busy, selected, lengths, active_reader, expected_serial)) = snapshot
-    else {
-        return;
-    };
-    if busy {
-        return;
-    }
-    let index = send(mode, CB_GETCURSEL, 0, 0);
-    if index < 0 || usize::try_from(index).unwrap_or(0) >= pin::MODES.len() {
-        return;
-    }
-    let reader = selected.or_else(identity::first_present_reader);
-    let Some(reader) = reader else {
-        set_pin_result("No card present.", None);
-        return;
-    };
-    let count = pin::FIELDS[usize::try_from(index).unwrap_or(0)]
-        .iter()
-        .filter(|label| !label.is_empty())
-        .count();
-    let mut buffers = Vec::with_capacity(count);
-    for field in fields.iter().take(count) {
-        buffers.push(edit_secret(*field));
-    }
-    for field in &fields {
-        set_text(*field, "");
-    }
-    let Some(expected_serial) = expected_serial
-        .filter(|serial| !serial.is_empty() && active_reader.as_deref() == Some(reader.as_str()))
-    else {
-        for buffer in &mut buffers {
-            buffer.zeroize();
-        }
-        set_pin_result(
-            "Refresh card status before running a PIN operation.",
-            Some(false),
+        let signed_files = files.clone();
+        let outcome = run_signing_batch(
+            source,
+            files,
+            use_asice,
+            language,
+            active_reader,
+            active_serial,
+            pin,
         );
-        start_pin_status();
-        return;
-    };
-    let lengths =
-        lengths.unwrap_or_else(|| CardPinLengths::not_listed(PinReferenceScheme::Citizen));
-    let job = match pin::prepare(usize::try_from(index).unwrap_or(0), buffers, &lengths) {
-        Ok(job) => job,
-        Err(error) => {
-            set_pin_result(&error, Some(false));
-            return;
-        }
-    };
-    set_pin_result("Working...", None);
-    set_card_busy(true);
-    std::thread::spawn(move || {
-        let (text, ok) = match pin::run_job(job, &reader, &expected_serial) {
-            Ok(done) => (done, true),
-            Err(error) => (format!("Failed:\r\n{error}"), false),
-        };
-        inbox_post(InboxItem::PinOp(text, ok));
+        inbox_post(InboxItem::SignDone(signed_files, outcome));
     });
 }
 
-/// Grey static label on a page. Handles need no later updates.
-#[allow(
-    clippy::too_many_arguments,
-    reason = "row builders take window handles, ids, text, and metrics as flat parameters; a builder struct would just rename the argument list"
-)]
-fn doc_label(
-    page: HWND,
-    instance: HINSTANCE,
-    text: &str,
-    x: i32,
-    y: i32,
-    width: i32,
-    id: u16,
-    font: HFONT,
-    tints: &mut Vec<(HWND, u32)>,
-) -> windows::core::Result<()> {
-    let label = child(
-        w!("STATIC"),
-        text,
-        WS_CHILD | WS_VISIBLE,
-        x,
-        y,
-        width,
-        20,
-        page,
-        id,
-        instance,
-    )?;
-    set_font(label, font);
-    tints.push((label, GRAY));
-    Ok(())
-}
-
-/// Read an edit control's text (UTF-16, lossy). Used for file
-/// paths and the signature reason; never for secrets, which go
-/// through [`edit_secret`] into zeroizing buffers.
-fn get_text(edit: HWND) -> String {
-    let len = send(edit, WM_GETTEXTLENGTH, 0, 0);
-    if len <= 0 {
-        return String::new();
-    }
-    let capacity = usize::try_from(len).unwrap_or(0).saturating_add(1);
-    let mut buffer = vec![0u16; capacity];
-    let copied = send(edit, WM_GETTEXT, buffer.len(), buffer.as_mut_ptr() as isize);
-    let used = usize::try_from(copied).unwrap_or(0).min(buffer.len());
-    buffer.truncate(used);
-    String::from_utf16_lossy(&buffer)
-}
-
-/// Common file-open dialog; writes the pick into the edit
-/// control named by `target`. Returns silently on cancel. Main
-/// thread only (modal dialog).
-fn browse_for_file(target: u16) {
-    let snapshot = STATE.with(|cell| {
-        cell.borrow().as_ref().map(|state| {
-            let edit = if target == IDC_DFILE {
-                state.doc_file
-            } else {
-                state.verify_file
-            };
-            (state.pages[3], edit)
-        })
-    });
-    let Some((owner, edit)) = snapshot else {
-        return;
+fn run_signing_batch(
+    source: SigningSource,
+    files: Vec<PathBuf>,
+    use_asice: bool,
+    language: StampLanguage,
+    active_reader: Option<String>,
+    active_serial: Option<String>,
+    pin: Option<PinBytes>,
+) -> Result<String, String> {
+    let is_reader = matches!(source, SigningSource::Reader);
+    let expected_serial = if is_reader {
+        active_serial
+            .filter(|serial| !serial.is_empty())
+            .map(TokenSerial::new)
+    } else {
+        None
     };
-    let mut filter: Vec<u16> = "All files".encode_utf16().collect();
-    filter.push(0);
-    filter.extend("*.*".encode_utf16());
-    filter.push(0);
-    filter.push(0);
-    let mut file = vec![0u16; 1024];
-    let mut params: OPENFILENAMEW = unsafe { std::mem::zeroed() };
-    params.lStructSize = u32::try_from(size_of::<OPENFILENAMEW>()).unwrap_or(u32::MAX);
-    params.hwndOwner = owner;
-    params.lpstrFilter = PCWSTR(filter.as_ptr());
-    params.nFilterIndex = 1;
-    params.lpstrFile = PWSTR(file.as_mut_ptr());
-    params.nMaxFile = u32::try_from(file.len()).unwrap_or(0);
-    params.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST;
-    let picked = unsafe { GetOpenFileNameW(&raw mut params) };
-    if picked.as_bool() {
-        let first = file.split(|unit| *unit == 0).next().unwrap_or(&[]);
-        set_text(edit, &String::from_utf16_lossy(first));
-    }
+
+    let mut iter = files.into_iter();
+    let Some(first) = iter.next() else {
+        return Err(String::from("No documents queued."));
+    };
+    let additional: Vec<PathBuf> = if use_asice {
+        iter.collect()
+    } else {
+        Vec::new()
+    };
+    let format = if use_asice {
+        Format::AsicECades
+    } else {
+        Format::Pades
+    };
+    let request = DocumentSignRequest {
+        input: first,
+        additional_inputs: additional,
+        format,
+        reason: None,
+        stamp_language: language,
+        reader_filter: if is_reader { active_reader } else { None },
+        can: None,
+        expected_serial,
+    };
+    let report = sign(source, request, pin).map_err(|error| render_sign_error(&error))?;
+    Ok(render_saved_summary(&report))
 }
 
-/// Write the sign outcome into the Document result box. Main
-/// thread only; called from the inbox poll.
-fn set_doc_result(text: &str) {
-    let target = STATE.with(|cell| cell.borrow().as_ref().map(|state| state.doc_result));
-    if let Some(result) = target {
-        set_text(result, text);
-    }
-}
-
-/// Write the verify outcome into the Document verify box. Main
-/// thread only; called from the inbox poll.
-fn set_verify_result(text: &str) {
-    let target = STATE.with(|cell| cell.borrow().as_ref().map(|state| state.verify_result));
-    if let Some(result) = target {
-        set_text(result, text);
+fn render_saved_summary(report: &SignReport) -> String {
+    let name = report
+        .signature_path
+        .file_name()
+        .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+    let base = if name.is_empty() {
+        String::from("Signed and saved.")
+    } else {
+        format!("Signed and saved: {name}")
+    };
+    if let Some(ref below) = report.below_requested_level {
+        format!("{base} ({below})")
+    } else {
+        base
     }
 }
 
@@ -2467,692 +2013,933 @@ fn render_sign_error(error: &DocumentSignError) -> String {
         DocumentSignError::Reader(ReaderSignError::Pin2ChangeRequired) => {
             PIN2_CHANGE_NOTICE.to_owned()
         }
-        DocumentSignError::Reader(ReaderSignError::NeedCan) => String::from(
-            "This contactless card needs its access number (CAN). Open RefineID Settings to enable contactless access.",
-        ),
-        DocumentSignError::Reader(ReaderSignError::DisplayedCard(_)) => String::from(
-            "The card in the reader changed before signing. Refresh card status and try again.",
-        ),
-        _ => format!("Signing failed:\r\n{error}"),
+        DocumentSignError::Reader(ReaderSignError::NeedCan) => {
+            String::from("This contactless card needs its card access number (CAN).")
+        }
+        DocumentSignError::Reader(ReaderSignError::DisplayedCard(_)) => {
+            String::from("The card in the reader changed before signing.")
+        }
+        _ => format!("{error}"),
     }
 }
 
-fn build_doc_sign_request(
-    input: PathBuf,
-    format: Format,
-    reason: String,
-    source: &SigningSource,
-    active_reader: Option<String>,
-    active_serial: Option<String>,
-) -> DocumentSignRequest {
-    let is_reader = matches!(source, SigningSource::Reader);
-    DocumentSignRequest {
-        input,
-        additional_inputs: Vec::new(),
-        format,
-        reason: (!reason.trim().is_empty()).then_some(reason),
-        stamp_language: user_interface_language(),
-        reader_filter: if is_reader { active_reader } else { None },
-        can: None,
-        expected_serial: if is_reader {
-            active_serial
-                .filter(|serial| !serial.is_empty())
-                .map(TokenSerial::new)
-        } else {
-            None
-        },
-    }
-}
-
-/// Gather the Document page and sign on a worker thread; the
-/// refresh timer picks the outcome up from `INBOX`. A card in a
-/// reader attached to this computer signs under the PIN typed on
-/// the page, read into a zeroizing buffer on the main thread and
-/// moved into the worker; without one the paired phone signs and
-/// asks for PIN 2 on its own screen. No PIN touches the result
-/// text.
-fn start_doc_sign() {
-    let snapshot = STATE.with(|cell| {
-        cell.borrow().as_ref().map(|state| {
-            (
-                state.doc_file,
-                state.doc_format,
-                state.doc_pin,
-                state.doc_reason,
-                state.card_busy,
-                state.pin2_requires_change,
-                state.active_reader.clone(),
-                state.active_serial.clone(),
-            )
-        })
+fn start_verify_documents() {
+    let files = STATE.with(|cell| {
+        let mut guard = cell.borrow_mut();
+        let state = guard.as_mut()?;
+        if state.card_busy || state.queued_files.is_empty() {
+            return None;
+        }
+        state.card_busy = true;
+        state.transient = TransientStatus::Busy(String::from("Verifying…"));
+        Some(state.queued_files.clone())
     });
-    let Some((
-        file_edit,
-        format_combo,
-        pin_edit,
-        reason_edit,
-        busy,
-        pin2_requires_change,
-        active_reader,
-        active_serial,
-    )) = snapshot
-    else {
+    let Some(files) = files else {
         return;
     };
-    if busy {
-        return;
-    }
-    let source = current_source();
-    if matches!(source, SigningSource::Reader) {
-        if pin2_requires_change {
-            set_text(pin_edit, "");
-            set_doc_result(PIN2_CHANGE_NOTICE);
-            return;
-        }
-        if active_serial.as_deref().is_none_or(str::is_empty) {
-            set_text(pin_edit, "");
-            set_doc_result("Reading card status; wait a moment and try again.");
-            start_identity_read();
-            return;
-        }
-    }
-    let path = get_text(file_edit);
-    if path.trim().is_empty() {
-        set_doc_result("Choose a file to sign first.");
-        return;
-    }
-    let format = if send(format_combo, CB_GETCURSEL, 0, 0) == 1 {
-        Format::AsicECades
-    } else {
-        Format::Pades
-    };
-    let input = PathBuf::from(path);
-    if format == Format::Pades && !is_pdf(&input) {
-        set_doc_result("PDF signing needs a .pdf file. Pick an ASiC-E container for other files.");
-        return;
-    }
-    let pin = match source {
-        SigningSource::Reader => {
-            let raw = edit_secret(pin_edit);
-            set_text(pin_edit, "");
-            match PinBytes::new(raw) {
-                Ok(pin) => Some(pin),
-                Err(error) => {
-                    set_doc_result(&format!("PIN rejected: {error}"));
-                    return;
-                }
+    sync_and_relayout();
+    std::thread::spawn(move || {
+        let mut sections: Vec<String> = Vec::new();
+        for path in &files {
+            let name = path.file_name().map_or_else(
+                || path.display().to_string(),
+                |n| n.to_string_lossy().into_owned(),
+            );
+            match verify_file(path, refineid_doc_sign::now_date_time()) {
+                Ok(report) => sections.push(render(&name, &report).replace('\n', "\r\n")),
+                Err(error) => sections.push(format!("{name}: {error}")),
             }
         }
-        SigningSource::Phone(_) => {
-            set_text(pin_edit, "");
-            None
-        }
-    };
-    let request = build_doc_sign_request(
-        input,
-        format,
-        get_text(reason_edit),
-        &source,
-        active_reader,
-        active_serial,
-    );
-    set_doc_result("Signing…");
-    set_card_busy(true);
-    std::thread::spawn(move || {
-        let text = match sign(source, request, pin) {
-            Ok(report) => render_sign_report(&report),
-            Err(error) => render_sign_error(&error),
-        };
-        inbox_post(InboxItem::DocSign(text));
+        inbox_post(InboxItem::VerifyDone(Ok(sections.join("\r\n\r\n"))));
     });
 }
 
-/// Verify a signed container on a worker thread; the refresh
-/// timer picks the outcome up from `INBOX`. Verify needs no card
-/// and no PIN; the network is asked only about a signer's
-/// revocation the file does not answer.
-fn start_doc_verify() {
-    let snapshot = STATE.with(|cell| {
-        cell.borrow()
-            .as_ref()
-            .map(|state| (state.verify_file, state.card_busy))
-    });
-    let Some((file_edit, busy)) = snapshot else {
-        return;
-    };
-    if busy {
-        return;
-    }
-    let path = get_text(file_edit);
-    if path.trim().is_empty() {
-        set_verify_result("Choose a container to verify first.");
-        return;
-    }
-    set_verify_result("Verifying…");
-    set_card_busy(true);
-    std::thread::spawn(move || {
-        let file = Path::new(&path);
-        let name = file
-            .file_name()
-            .map_or_else(|| path.clone(), |name| name.to_string_lossy().into_owned());
-        let text = match verify_file(file, refineid_doc_sign::now_date_time()) {
-            Ok(report) => render(&name, &report).replace('\n', "\r\n"),
-            Err(error) => format!("Verify failed:\r\n{error}"),
-        };
-        inbox_post(InboxItem::DocVerify(text));
-    });
-}
-
-/// Pair with the code the phone shows, on a worker thread; the
-/// refresh timer picks progress and the outcome up from `INBOX`. The
-/// phone advertises a pairing-mode record over DNS-SD and serves its
-/// offer on the connection (RAPP v26.11.2 section 4.2); this side
-/// browses, dials, and types the code into `CPace` with each phone in
-/// pairing mode in turn.
-fn start_pairing() {
-    let snapshot = STATE.with(|cell| {
-        cell.borrow()
-            .as_ref()
-            .map(|state| (state.main, state.remote_code, state.card_busy))
-    });
-    let Some((main, code_edit, busy)) = snapshot else {
-        return;
-    };
-    if busy {
-        return;
-    }
-    let cancel = Arc::new(AtomicBool::new(false));
+fn set_transient_error(message: String) {
     STATE.with(|cell| {
         if let Some(state) = cell.borrow_mut().as_mut() {
-            state.pair_cancel = Some(cancel.clone());
+            state.transient = TransientStatus::Error(message);
         }
     });
-    let Some(code) = normalize_pairing_code(&get_text(code_edit)) else {
-        set_remote_status("Type the six characters the phone shows.");
-        STATE.with(|cell| {
-            if let Some(state) = cell.borrow_mut().as_mut() {
-                state.pair_cancel = None;
-            }
-        });
-        return;
-    };
-    set_remote_status("Starting…");
-    set_card_busy(true);
-    // `HWND` is a raw pointer and not `Send`; the worker only needs
-    // it back for the confirm dialog, guarded by `IsWindow`.
-    let main_raw = main.0 as usize;
-    std::thread::spawn(move || {
-        let (text, ok) = match run_pair_browse(main_raw, &code, &cancel) {
-            Ok(text) => (text, true),
-            Err(text) => (text, false),
-        };
-        inbox_post(InboxItem::PairDone(text, ok));
-    });
+    sync_and_relayout();
 }
 
-/// Ask the pairing worker to stop; the outcome still arrives
-/// through `INBOX` so the busy flag clears in one place.
-fn stop_pairing() {
-    STATE.with(|cell| {
-        if let Some(state) = cell.borrow().as_ref()
-            && let Some(cancel) = state.pair_cancel.as_ref()
-        {
-            cancel.store(true, Ordering::SeqCst);
-            set_remote_status("Stopping…");
-        }
-    });
+fn sync_and_relayout() {
+    sync_control_texts();
+    relayout();
 }
 
-/// Blocking pairing search: try the typed code with each phone in
-/// pairing mode found, until one pairs, every one tried refuses it, the
-/// offer lifetime passes, or `cancel` trips. Runs on the pairing worker,
-/// never on the UI thread.
-fn run_pair_browse(main_raw: usize, code: &str, cancel: &AtomicBool) -> Result<String, String> {
-    post_pair_status("Looking for the phone…");
-    let mut requester = Requester::new(
-        RequesterConfig::this_computer(),
-        ProtectedPairingStore::load()
-            .map_err(|error| format!("Cannot open pairing store: {error}"))?,
-    );
-    let mut services = PairingServices::new(
-        Duration::from_millis(OFFER_TTL_MS),
-        PAIRING_BROWSE_WINDOW,
-        PAIRING_RECEIVE_DEADLINE,
-        || cancel.load(Ordering::SeqCst),
-    );
-    match requester.pair_with_code(code, &mut services, |peer, requested| {
-        confirm_pairing_dialog(
-            main_raw,
-            peer.display_name.as_str(),
-            &peer.platform,
-            requested,
-        )
-    }) {
-        Ok((pair_id, _)) => {
-            let summary = paired_summary(&requester, pair_id);
-            // This computer holds one pairing: the new one replaces any held
-            // before, which is forgotten into the revocation backlog (RAPP
-            // v26.11.2 section 4.6 item 6).
-            let replaced: Vec<PairId> = requester
-                .store()
-                .pair_ids()
-                .into_iter()
-                .filter(|stored| *stored != pair_id)
-                .collect();
-            for stored in &replaced {
-                let _ = requester.forget_pairing(*stored);
-            }
-            if !replaced.is_empty() {
-                std::thread::spawn(move || tell_and_clear(requester, &replaced));
-            }
-            summary
-        }
-        Err(error) => Err(pairing_failure_text(error).to_owned()),
-    }
-}
-
-/// Delivers the `pairing_revoked` close of every pairing forgotten on
-/// `requester` whose phone appears in one browse, then removes what the
-/// echo resolved of `forgotten`: the rest stays in the revocation backlog.
-/// A removed pairing keeps no sightings either.
-fn tell_and_clear(mut requester: Requester<ProtectedPairingStore>, forgotten: &[PairId]) {
-    let mut sightings = refineid_rapp_core::backlog::shared();
-    deliver_backlog_notices(&mut requester, FORGET_BROWSE_WINDOW, &mut sightings);
-    for pair_id in forgotten {
-        let revoked = requester
-            .store()
-            .get(*pair_id)
-            .is_ok_and(|record| matches!(record.state(), PairingState::Revoked { .. }));
-        if revoked {
-            let _ = requester.forget_pairing(*pair_id);
-            sightings.remove_pairing(*pair_id);
-        }
-    }
-}
-
-/// What a typed code that paired with no phone tells the user. It names
-/// no phone: none has authenticated itself before a code is accepted.
-const fn pairing_failure_text(error: PairingSearchError) -> &'static str {
-    match error {
-        PairingSearchError::Stopped => "Pairing stopped.",
-        PairingSearchError::InvalidCode => "Type the six characters the phone shows.",
-        PairingSearchError::NoneInPairingMode => "No phone in pairing mode was found.",
-        PairingSearchError::NotAccepted => "The code was not accepted.",
-        PairingSearchError::Ceremony(PairingError::DeniedLocally | PairingError::AbortedByPeer) => {
-            "The pairing was declined."
-        }
-        PairingSearchError::Ceremony(_) => "The pairing did not complete.",
-    }
-}
-
-/// Yes/No grants question. Runs on the pairing worker; the dialog
-/// is owned by the main window so it stays on top of the app. If
-/// the window is already gone (app closing mid-pair), the pairing
-/// is declined rather than confirmed against a dead owner.
-fn confirm_pairing_dialog(
-    main_raw: usize,
-    peer_name: &str,
-    platform: &str,
-    requested: &[refineid_rapp_core::profiles::ProfileName],
-) -> Option<Vec<refineid_rapp_core::profiles::ProfileName>> {
-    let owner = HWND(main_raw as *mut core::ffi::c_void);
-    if !unsafe { IsWindow(Some(owner)) }.as_bool() {
-        return None;
-    }
-    let body = HSTRING::from(format!("Pair with {peer_name} ({platform})?"));
-    let caption = HSTRING::from("Confirm pairing");
-    let answer = unsafe { MessageBoxW(Some(owner), &body, &caption, MB_YESNO | MB_ICONQUESTION) };
-    if answer == IDYES {
-        Some(requested.to_vec())
-    } else {
-        None
-    }
-}
-
-/// Success text naming the freshly stored pairing.
-fn paired_summary(
-    requester: &Requester<ProtectedPairingStore>,
-    pair_id: PairId,
-) -> Result<String, String> {
-    let record = requester
-        .store()
-        .get(pair_id)
-        .map_err(|error| format!("Stored pairing unreadable: {error:?}"))?;
-    Ok(format!(
-        "Paired with {} ({}).",
-        record.peer_display_name().as_str(),
-        record.peer_platform()
-    ))
-}
-
-/// Post a pairing status line; the inbox poll applies it.
-fn post_pair_status(status: &str) {
-    inbox_post(InboxItem::PairStatus(status.to_owned()));
-}
-
-/// Write the Remote status line. Main thread only.
-fn set_remote_status(text: &str) {
-    let target = STATE.with(|cell| cell.borrow().as_ref().map(|state| state.remote_status));
-    if let Some(status) = target {
-        set_text(status, text);
-    }
-}
-
-/// Refill the paired-devices list from the protected pairing store. The
-/// usable pairing carries a `*` marker, mirroring the CLI; a forgotten or
-/// revoked one says so.
-fn refresh_remote_devices() {
-    let target = STATE.with(|cell| cell.borrow().as_ref().map(|state| state.remote_devices));
-    let Some(list) = target else {
-        return;
-    };
-    send(list, LB_RESETCONTENT, 0, 0);
-    match ProtectedPairingStore::load() {
-        Ok(store) => {
-            let current = store.usable_pairing().map(PairingRecord::pair_id);
-            for (index, record) in store.records().iter().enumerate() {
-                let marker = if current == Some(record.pair_id()) {
-                    "* "
+fn sync_control_texts() {
+    let batch = STATE.with(|cell| {
+        let guard = cell.borrow();
+        let state = guard.as_ref()?;
+        let status_line = match &state.transient {
+            TransientStatus::Busy(msg) | TransientStatus::Error(msg) => msg.clone(),
+            TransientStatus::Saved { text, .. } => text.clone(),
+            TransientStatus::None => state.card.holder_name.clone().unwrap_or_else(|| {
+                if state.card.readers.is_empty() {
+                    String::from("Connect a card reader.")
+                } else if state.card_busy {
+                    String::from("Reading information…")
                 } else {
-                    "  "
-                };
-                let state = match record.state() {
-                    PairingState::Forgotten => " forgotten",
-                    PairingState::Revoked { .. } => " revoked",
-                    PairingState::Serving | PairingState::Unconfirmed => "",
-                };
-                list_add(
-                    list,
-                    &format!(
-                        "{marker}[{index}] {} ({}){state}",
-                        record.peer_display_name().as_str(),
-                        record.peer_platform()
-                    ),
-                );
+                    String::from("Insert the card into the reader.")
+                }
+            }),
+        };
+        let can_sign = card_can_sign(state);
+        let prompt = if can_sign {
+            "Drop documents here to sign or verify them."
+        } else {
+            "Drop documents here to verify them."
+        };
+        let doc_lines: Vec<String> = state
+            .queued_files
+            .iter()
+            .map(|p| {
+                p.file_name().map_or_else(
+                    || p.display().to_string(),
+                    |n| n.to_string_lossy().into_owned(),
+                )
+            })
+            .collect();
+        let title = match state.card.activation {
+            ActivationRole::Normal => "PIN Codes",
+            ActivationRole::CitizenActivation => "Identity card activation",
+            ActivationRole::OrganizationActivation => "Organisation card activation",
+        };
+        let mode = state.pin_mode.min(pin::MODES.len().saturating_sub(1));
+        let attempts_text = state
+            .card
+            .attempts_footer
+            .as_ref()
+            .map_or("", |(text, _)| text.as_str());
+
+        let mut texts = vec![
+            (state.main_ctls.status_text, status_line),
+            (state.main_ctls.drop_prompt, prompt.to_owned()),
+            (state.main_ctls.doc_list, doc_lines.join("\r\n")),
+            (state.pin_ctls.title, title.to_owned()),
+            (
+                state.pin_ctls.notice,
+                state.card.attention.notice().to_owned(),
+            ),
+            (state.pin_ctls.submit_btn, pin::MODES[mode].to_owned()),
+            (state.pin_ctls.result_label, state.pin_result_text.clone()),
+            (state.pin_ctls.attempts_label, attempts_text.to_owned()),
+        ];
+        if let Some(ref report) = state.verify_report {
+            texts.push((state.main_ctls.verify_text, report.clone()));
+        }
+        for (idx, label) in pin::FIELDS[mode].iter().enumerate() {
+            texts.push((state.pin_ctls.labels[idx], (*label).to_owned()));
+        }
+
+        let enable_main = !state.card_busy && !matches!(state.transient, TransientStatus::Error(_));
+        let enables = [
+            (state.main_ctls.sign_btn, enable_main && can_sign),
+            (state.main_ctls.verify_btn, enable_main),
+            (state.main_ctls.choose_docs_btn, !state.card_busy),
+            (state.main_ctls.add_docs_btn, !state.card_busy),
+            (state.main_ctls.clear_docs_btn, !state.card_busy),
+            (state.main_ctls.pin_codes_btn, !state.card_busy),
+            (state.pin_ctls.submit_btn, !state.card_busy),
+        ];
+        Some((texts, enables))
+    });
+
+    if let Some((texts, enables)) = batch {
+        for (hwnd, text) in texts {
+            set_text(hwnd, &text);
+        }
+        for (hwnd, enabled) in enables {
+            let _ = unsafe { EnableWindow(hwnd, enabled) };
+        }
+    }
+}
+
+#[derive(Default)]
+struct LayoutBatch {
+    hide: Vec<HWND>,
+    places: Vec<(HWND, i32, i32, i32, i32)>,
+}
+
+impl LayoutBatch {
+    fn queue(&mut self, hwnd: HWND, x: i32, y: i32, w: i32, h: i32) {
+        self.places.push((hwnd, x, y, w, h));
+    }
+}
+
+fn relayout() {
+    let plan = STATE.with(|cell| {
+        let mut guard = cell.borrow_mut();
+        let state = guard.as_mut()?;
+        let mut client = RECT::default();
+        let _ = unsafe { GetClientRect(state.main, &raw mut client) };
+        let width = (client.right - client.left).max(MIN_WINDOW_W);
+        let height = (client.bottom - client.top).max(MIN_WINDOW_H);
+        let content_w = (width - OUTER_PAD * HALF_DIVISOR).max(0);
+        state.paint_layout = PaintLayout::default();
+
+        let mut ops = LayoutBatch {
+            hide: all_child_handles(state),
+            places: Vec::new(),
+        };
+
+        match state.view {
+            ActiveView::Main => layout_main_view(state, &mut ops, content_w, height),
+            ActiveView::PinCodes => layout_pin_view(state, &mut ops, content_w),
+        }
+
+        ops.queue(
+            state.main_ctls.footer_version,
+            OUTER_PAD,
+            height - OUTER_PAD / HALF_DIVISOR - FOOTER_H,
+            content_w,
+            FOOTER_H,
+        );
+        Some((state.main, ops))
+    });
+
+    if let Some((main, ops)) = plan {
+        for ctl in ops.hide {
+            if !ops.places.iter().any(|(shown, ..)| *shown == ctl) {
+                let _ = unsafe { ShowWindow(ctl, SW_HIDE) };
             }
         }
-        Err(error) => set_remote_status(&format!("Pairing store unavailable: {error}")),
+        for (hwnd, x, y, w, h) in ops.places {
+            place(hwnd, x, y, w, h, true);
+        }
+        let _ = unsafe { InvalidateRect(Some(main), None, true) };
     }
 }
 
-/// Forget the selected pairing, then refresh (RAPP v26.11.2 section 4.6
-/// item 6): it serves nothing from now on and keeps its keys for the
-/// `pairing_revoked` close alone, in the revocation backlog. One already
-/// revoked is removed.
-fn remove_remote_device() {
-    let target = STATE.with(|cell| cell.borrow().as_ref().map(|state| state.remote_devices));
-    let Some(list) = target else {
-        return;
-    };
-    let selected = send(list, LB_GETCURSEL, 0, 0);
-    if selected < 0 {
-        set_remote_status("Select a device first.");
-        return;
+fn layout_main_view(state: &mut AppState, ops: &mut LayoutBatch, content_w: i32, window_h: i32) {
+    let mut y = layout_top_row(state, ops, content_w, OUTER_PAD);
+    if state.card.pin2_requires_change {
+        y = layout_pin2_notice(state, ops, content_w, y);
     }
-    let Ok(index) = usize::try_from(selected) else {
-        return;
-    };
-    let mut store = match ProtectedPairingStore::load() {
-        Ok(store) => store,
-        Err(error) => {
-            set_remote_status(&format!("Pairing store unavailable: {error}"));
-            return;
-        }
-    };
-    let Some(record) = store.records().get(index) else {
-        set_remote_status("Select a device first.");
-        return;
-    };
-    let pair_id = record.pair_id();
-    // An unconfirmed or revoked pairing is removed and nobody is told (RAPP
-    // v26.11.2 section 4.6 item 3).
-    let status = match record.state() {
-        PairingState::Serving | PairingState::Forgotten => "Pairing forgotten.",
-        PairingState::Unconfirmed | PairingState::Revoked { .. } => "Pairing removed.",
-    };
-    match forget_pairing(
-        &mut store,
-        pair_id,
-        refineid_rapp_core::clock::unix_time_ms(),
-    ) {
-        Ok(()) => {
-            refresh_remote_devices();
-            set_remote_status(status);
-            // One backlog round tells the phone when it appears (RAPP
-            // v26.11.2 section 4.6 item 6).
-            std::thread::spawn(move || {
-                tell_and_clear(
-                    Requester::new(RequesterConfig::this_computer(), store),
-                    &[pair_id],
-                );
-            });
-        }
-        Err(error) => set_remote_status(&format!("Forget failed: {error:?}")),
+    y = layout_drop_card(state, ops, content_w, window_h, y);
+    let show_sign_cfg = state.verify_report.is_none()
+        && !state.queued_files.is_empty()
+        && card_can_sign(state)
+        && !state.card.pin2_requires_change
+        && (state.card.holder_name.is_some() || can_choose_pades(&state.queued_files));
+    if show_sign_cfg {
+        y = layout_sign_config(state, ops, content_w, y);
+    }
+    if !state.queued_files.is_empty() {
+        y = layout_action_bar(state, ops, content_w, y);
+    }
+    if state.verify_report.is_some() {
+        layout_verify_card(state, ops, content_w, window_h, y);
     }
 }
 
-/// One-line-per-fact sign summary for the result box. Paths and
-/// counts only; no PIN, no serial.
-fn render_sign_report(report: &SignReport) -> String {
-    let signer = report
-        .cert_subject_cn
-        .as_ref()
-        .map_or("unknown signer", CommonName::as_str);
-    let summary = format!(
-        "Signed:\r\n{}\r\n{} bytes · qualified signature · local verify: {}\r\nSigner: {signer}",
-        report.signature_path.display(),
-        report.output_len,
-        report.local_verify,
-        signer = signer,
+fn layout_top_row(state: &mut AppState, ops: &mut LayoutBatch, content_w: i32, y: i32) -> i32 {
+    let has_local_card = state.card.holder_name.is_some();
+    let show_ok = matches!(state.transient, TransientStatus::Error(_));
+    let show_reader_combo =
+        matches!(state.transient, TransientStatus::None) && state.card.readers.len() > 1;
+    let status_w = if has_local_card {
+        content_w - TOP_ROW_H - TOP_ROW_GAP
+    } else {
+        content_w
+    };
+    let status_rect = RECT {
+        left: OUTER_PAD,
+        top: y,
+        right: OUTER_PAD + status_w,
+        bottom: y + TOP_ROW_H,
+    };
+    state.paint_layout.status_card = status_rect;
+    let glyph_top = y + (TOP_ROW_H - GLYPH_SIZE) / HALF_DIVISOR;
+    state.paint_layout.status_glyph = RECT {
+        left: OUTER_PAD + CARD_PAD_X,
+        top: glyph_top,
+        right: OUTER_PAD + CARD_PAD_X + GLYPH_SIZE,
+        bottom: glyph_top + GLYPH_SIZE,
+    };
+
+    let text_left = OUTER_PAD + CARD_PAD_X + GLYPH_SIZE + GLYPH_GAP;
+    let mut text_right = status_rect.right - CARD_PAD_X;
+    if show_ok {
+        let ok_x = status_rect.right - CARD_PAD_X - OK_BTN_W;
+        let ok_y = y + (TOP_ROW_H - OK_BTN_H) / HALF_DIVISOR;
+        ops.queue(
+            state.main_ctls.status_ok_btn,
+            ok_x,
+            ok_y,
+            OK_BTN_W,
+            OK_BTN_H,
+        );
+        text_right = ok_x - GLYPH_GAP;
+    } else if show_reader_combo {
+        let combo_x = status_rect.right - CARD_PAD_X - READER_COMBO_W;
+        let combo_y = y + (TOP_ROW_H - READER_COMBO_H) / HALF_DIVISOR;
+        ops.queue(
+            state.main_ctls.reader_combo,
+            combo_x,
+            combo_y,
+            READER_COMBO_W,
+            READER_COMBO_DROP_H,
+        );
+        text_right = combo_x - GLYPH_GAP;
+    }
+    ops.queue(
+        state.main_ctls.status_text,
+        text_left,
+        y + CARD_PAD_Y,
+        (text_right - text_left).max(0),
+        TOP_ROW_H - CARD_PAD_Y * HALF_DIVISOR,
     );
-    // A development build's document below the release level says so.
-    match &report.below_requested_level {
-        Some(below) => format!("{summary}\r\n{below}"),
-        None => summary,
+    if has_local_card {
+        ops.queue(
+            state.main_ctls.pin_codes_btn,
+            status_rect.right + TOP_ROW_GAP,
+            y,
+            TOP_ROW_H,
+            TOP_ROW_H,
+        );
+    }
+    y + TOP_ROW_H + SECTION_GAP
+}
+
+fn layout_pin2_notice(state: &mut AppState, ops: &mut LayoutBatch, content_w: i32, y: i32) -> i32 {
+    state.paint_layout.notice_card = Some(RECT {
+        left: OUTER_PAD,
+        top: y,
+        right: OUTER_PAD + content_w,
+        bottom: y + NOTICE_CARD_H,
+    });
+    ops.queue(
+        state.main_ctls.pin2_notice_text,
+        OUTER_PAD + CARD_PAD_X,
+        y + CARD_PAD_Y / HALF_DIVISOR,
+        content_w - CARD_PAD_X * HALF_DIVISOR,
+        NOTICE_CARD_H - CARD_PAD_Y,
+    );
+    y + NOTICE_CARD_H + SECTION_GAP
+}
+
+fn layout_drop_card(
+    state: &mut AppState,
+    ops: &mut LayoutBatch,
+    content_w: i32,
+    window_h: i32,
+    y: i32,
+) -> i32 {
+    let has_files = !state.queued_files.is_empty();
+    let drop_h = if has_files {
+        let show_cfg = state.verify_report.is_none()
+            && card_can_sign(state)
+            && !state.card.pin2_requires_change
+            && (state.card.holder_name.is_some() || can_choose_pades(&state.queued_files));
+        let show_fmt = show_cfg && can_choose_pades(&state.queued_files);
+        let cfg_h = if show_cfg {
+            let base = if state.card.holder_name.is_some() {
+                SIGN_CFG_BASE_H + if show_fmt { SIGN_CFG_FORMAT_EXTRA_H } else { 0 }
+            } else {
+                SEGMENT_TRACK_H + CARD_PAD_Y * HALF_DIVISOR
+            };
+            base + SECTION_GAP
+        } else {
+            0
+        };
+        let verify_h = if state.verify_report.is_some() {
+            VERIFY_CARD_H + SECTION_GAP
+        } else {
+            0
+        };
+        let reserved = cfg_h + ACTION_BAR_H + SECTION_GAP + verify_h + FOOTER_H + OUTER_PAD;
+        (window_h - y - reserved).clamp(DROP_PILE_MIN_H, DROP_PILE_MAX_H)
+    } else {
+        DROP_EMPTY_H
+    };
+    let drop_rect = RECT {
+        left: OUTER_PAD,
+        top: y,
+        right: OUTER_PAD + content_w,
+        bottom: y + drop_h,
+    };
+    state.paint_layout.drop_card = Some(drop_rect);
+
+    if has_files {
+        let list_h = (drop_h - PILE_FOOTER_H - CARD_PAD_Y * HALF_DIVISOR).max(FIELD_INPUT_H);
+        ops.queue(
+            state.main_ctls.doc_list,
+            OUTER_PAD + CARD_PAD_X,
+            y + CARD_PAD_Y,
+            content_w - CARD_PAD_X * HALF_DIVISOR,
+            list_h,
+        );
+        let div_y = drop_rect.bottom - PILE_FOOTER_H;
+        state.paint_layout.drop_divider_y = Some(div_y);
+        let btn_y = div_y + (PILE_FOOTER_H - PILE_ACTION_BTN_H) / HALF_DIVISOR;
+        let clear_x = drop_rect.right - CARD_PAD_X - PILE_ACTION_BTN_W;
+        let add_x = clear_x - PILE_BTN_GAP - PILE_ACTION_BTN_W;
+        ops.queue(
+            state.main_ctls.add_docs_btn,
+            add_x,
+            btn_y,
+            PILE_ACTION_BTN_W,
+            PILE_ACTION_BTN_H,
+        );
+        ops.queue(
+            state.main_ctls.clear_docs_btn,
+            clear_x,
+            btn_y,
+            PILE_ACTION_BTN_W,
+            PILE_ACTION_BTN_H,
+        );
+    } else {
+        state.paint_layout.drop_inner_dashed = Some(RECT {
+            left: drop_rect.left + DROP_INNER_INSET,
+            top: drop_rect.top + DROP_INNER_INSET,
+            right: drop_rect.right - DROP_INNER_INSET,
+            bottom: drop_rect.bottom - DROP_INNER_INSET,
+        });
+        let block_h = DROP_PROMPT_H + SECTION_GAP + DROP_BTN_H;
+        let start_y = y + (drop_h - block_h) / HALF_DIVISOR;
+        ops.queue(
+            state.main_ctls.drop_prompt,
+            OUTER_PAD + CARD_PAD_X,
+            start_y,
+            content_w - CARD_PAD_X * HALF_DIVISOR,
+            DROP_PROMPT_H,
+        );
+        ops.queue(
+            state.main_ctls.choose_docs_btn,
+            OUTER_PAD + (content_w - DROP_BTN_W) / HALF_DIVISOR,
+            start_y + DROP_PROMPT_H + SECTION_GAP,
+            DROP_BTN_W,
+            DROP_BTN_H,
+        );
+    }
+    y + drop_h + SECTION_GAP
+}
+
+fn layout_sign_config(state: &mut AppState, ops: &mut LayoutBatch, content_w: i32, y: i32) -> i32 {
+    let show_fmt = can_choose_pades(&state.queued_files);
+    let show_pin = state.card.holder_name.is_some();
+    let cfg_h = if show_pin {
+        SIGN_CFG_BASE_H + if show_fmt { SIGN_CFG_FORMAT_EXTRA_H } else { 0 }
+    } else {
+        SEGMENT_TRACK_H + CARD_PAD_Y * HALF_DIVISOR
+    };
+    state.paint_layout.sign_cfg_card = Some(RECT {
+        left: OUTER_PAD,
+        top: y,
+        right: OUTER_PAD + content_w,
+        bottom: y + cfg_h,
+    });
+    let mut cy = y + CARD_PAD_Y;
+    if show_fmt {
+        let track_w = content_w - CARD_PAD_X * HALF_DIVISOR;
+        let track_rect = RECT {
+            left: OUTER_PAD + CARD_PAD_X,
+            top: cy,
+            right: OUTER_PAD + CARD_PAD_X + track_w,
+            bottom: cy + SEGMENT_TRACK_H,
+        };
+        state.paint_layout.format_track = Some(track_rect);
+        let seg_w = (track_w - SEGMENT_INSET * HALF_DIVISOR - SEGMENT_GAP) / HALF_DIVISOR;
+        let seg_h = SEGMENT_TRACK_H - SEGMENT_INSET * HALF_DIVISOR;
+        ops.queue(
+            state.main_ctls.fmt_pdf_btn,
+            track_rect.left + SEGMENT_INSET,
+            track_rect.top + SEGMENT_INSET,
+            seg_w,
+            seg_h,
+        );
+        ops.queue(
+            state.main_ctls.fmt_asice_btn,
+            track_rect.left + SEGMENT_INSET + seg_w + SEGMENT_GAP,
+            track_rect.top + SEGMENT_INSET,
+            seg_w,
+            seg_h,
+        );
+        cy += SEGMENT_TRACK_H + SECTION_GAP;
+    }
+    if show_pin {
+        ops.queue(
+            state.main_ctls.sign_pin_label,
+            OUTER_PAD + CARD_PAD_X,
+            cy,
+            content_w - CARD_PAD_X * HALF_DIVISOR,
+            FIELD_LABEL_H,
+        );
+        cy += FIELD_LABEL_H + SEGMENT_INSET;
+        let edit_w = content_w - CARD_PAD_X * HALF_DIVISOR - EYE_BTN_W - EYE_BTN_GAP;
+        ops.queue(
+            state.main_ctls.sign_pin_edit,
+            OUTER_PAD + CARD_PAD_X,
+            cy,
+            edit_w,
+            FIELD_INPUT_H,
+        );
+        ops.queue(
+            state.main_ctls.sign_pin_eye,
+            OUTER_PAD + CARD_PAD_X + edit_w + EYE_BTN_GAP,
+            cy,
+            EYE_BTN_W,
+            FIELD_INPUT_H,
+        );
+    }
+    y + cfg_h + SECTION_GAP
+}
+
+fn layout_action_bar(state: &AppState, ops: &mut LayoutBatch, content_w: i32, y: i32) -> i32 {
+    let show_sign = card_can_sign(state) && !state.card.pin2_requires_change;
+    if show_sign {
+        let total_w = ACTION_BTN_W * HALF_DIVISOR + ACTION_BTN_GAP;
+        let start_x = OUTER_PAD + (content_w - total_w) / HALF_DIVISOR;
+        ops.queue(
+            state.main_ctls.verify_btn,
+            start_x,
+            y,
+            ACTION_BTN_W,
+            ACTION_BAR_H,
+        );
+        ops.queue(
+            state.main_ctls.sign_btn,
+            start_x + ACTION_BTN_W + ACTION_BTN_GAP,
+            y,
+            ACTION_BTN_W,
+            ACTION_BAR_H,
+        );
+    } else {
+        let start_x = OUTER_PAD + (content_w - ACTION_BTN_W) / HALF_DIVISOR;
+        ops.queue(
+            state.main_ctls.verify_btn,
+            start_x,
+            y,
+            ACTION_BTN_W,
+            ACTION_BAR_H,
+        );
+    }
+    y + ACTION_BAR_H + SECTION_GAP
+}
+
+fn layout_verify_card(
+    state: &mut AppState,
+    ops: &mut LayoutBatch,
+    content_w: i32,
+    window_h: i32,
+    y: i32,
+) {
+    let avail_h = (window_h - y - FOOTER_H - OUTER_PAD).max(VERIFY_CARD_H / HALF_DIVISOR);
+    let verify_h = avail_h.min(VERIFY_CARD_H);
+    let verify_rect = RECT {
+        left: OUTER_PAD,
+        top: y,
+        right: OUTER_PAD + content_w,
+        bottom: y + verify_h,
+    };
+    state.paint_layout.verify_card = Some(verify_rect);
+    let text_h =
+        (verify_h - VERIFY_DONE_H - CARD_PAD_Y * HALF_DIVISOR - SEGMENT_GAP).max(FIELD_INPUT_H);
+    ops.queue(
+        state.main_ctls.verify_text,
+        OUTER_PAD + CARD_PAD_X,
+        y + CARD_PAD_Y,
+        content_w - CARD_PAD_X * HALF_DIVISOR,
+        text_h,
+    );
+    ops.queue(
+        state.main_ctls.verify_done_btn,
+        verify_rect.right - CARD_PAD_X - VERIFY_DONE_W,
+        verify_rect.bottom - CARD_PAD_Y - VERIFY_DONE_H,
+        VERIFY_DONE_W,
+        VERIFY_DONE_H,
+    );
+}
+
+fn layout_pin_view(state: &mut AppState, ops: &mut LayoutBatch, content_w: i32) {
+    let mut y = OUTER_PAD;
+    let is_activation = state.card.activation != ActivationRole::Normal;
+
+    let title_x = if is_activation {
+        OUTER_PAD
+    } else {
+        ops.queue(
+            state.pin_ctls.back_btn,
+            OUTER_PAD,
+            y,
+            BACK_BTN_W,
+            BACK_BTN_H,
+        );
+        OUTER_PAD + BACK_BTN_W + INNER_PAD
+    };
+    ops.queue(
+        state.pin_ctls.title,
+        title_x,
+        y,
+        (OUTER_PAD + content_w - title_x).max(0),
+        PIN_HEADER_H,
+    );
+    y += PIN_HEADER_H + SECTION_GAP;
+
+    if !state.card.attention.notice().is_empty() {
+        state.paint_layout.pin_notice_card = Some(RECT {
+            left: OUTER_PAD,
+            top: y,
+            right: OUTER_PAD + content_w,
+            bottom: y + PIN_RECOVERY_H,
+        });
+        ops.queue(
+            state.pin_ctls.notice,
+            OUTER_PAD + CARD_PAD_X,
+            y + CARD_PAD_Y / HALF_DIVISOR,
+            content_w - CARD_PAD_X * HALF_DIVISOR,
+            PIN_RECOVERY_H - CARD_PAD_Y,
+        );
+        y += PIN_RECOVERY_H + SECTION_GAP;
+    }
+
+    if !is_activation {
+        let track_rect = RECT {
+            left: OUTER_PAD,
+            top: y,
+            right: OUTER_PAD + content_w,
+            bottom: y + SEGMENT_TRACK_H,
+        };
+        state.paint_layout.pin_tabs_track = Some(track_rect);
+        let tab_count_i32 = i32::try_from(PIN_TAB_SLOTS).unwrap_or(1);
+        let seg_w = (content_w - SEGMENT_INSET * HALF_DIVISOR - SEGMENT_GAP * (tab_count_i32 - 1))
+            / tab_count_i32;
+        let seg_h = SEGMENT_TRACK_H - SEGMENT_INSET * HALF_DIVISOR;
+        for (idx, btn) in state.pin_ctls.tab_btns.iter().enumerate() {
+            let idx_i32 = i32::try_from(idx).unwrap_or(0);
+            let x = track_rect.left + SEGMENT_INSET + idx_i32 * (seg_w + SEGMENT_GAP);
+            ops.queue(*btn, x, track_rect.top + SEGMENT_INSET, seg_w, seg_h);
+        }
+        y += SEGMENT_TRACK_H + SECTION_GAP;
+    }
+
+    y = layout_pin_form(state, ops, content_w, y);
+
+    if state.card.attempts_footer.is_some() {
+        ops.queue(
+            state.pin_ctls.attempts_label,
+            OUTER_PAD,
+            y,
+            content_w,
+            PIN_ATTEMPTS_H,
+        );
     }
 }
 
-/// `true` for a `.pdf` extension in any ASCII case.
-fn is_pdf(input: &Path) -> bool {
-    input
-        .extension()
-        .and_then(|extension| extension.to_str())
-        .is_some_and(|extension| extension.eq_ignore_ascii_case("pdf"))
+fn layout_pin_form(state: &mut AppState, ops: &mut LayoutBatch, content_w: i32, y: i32) -> i32 {
+    let mode = state.pin_mode.min(pin::MODES.len().saturating_sub(1));
+    let active_fields = pin::FIELDS[mode]
+        .iter()
+        .filter(|label| !label.is_empty())
+        .count();
+    let fields_i32 = i32::try_from(active_fields).unwrap_or(0);
+    let has_result = !state.pin_result_text.is_empty();
+    let form_h = CARD_PAD_Y * HALF_DIVISOR
+        + fields_i32 * FIELD_ROW_STEP
+        + PIN_SUBMIT_H
+        + if has_result {
+            SECTION_GAP + PIN_RESULT_H
+        } else {
+            0
+        };
+    state.paint_layout.pin_form_card = Some(RECT {
+        left: OUTER_PAD,
+        top: y,
+        right: OUTER_PAD + content_w,
+        bottom: y + form_h,
+    });
+
+    let inner_w = content_w - CARD_PAD_X * HALF_DIVISOR;
+    let edit_w = inner_w - EYE_BTN_W - EYE_BTN_GAP;
+    let mut fy = y + CARD_PAD_Y;
+    for idx in 0..active_fields {
+        ops.queue(
+            state.pin_ctls.labels[idx],
+            OUTER_PAD + CARD_PAD_X,
+            fy,
+            inner_w,
+            FIELD_LABEL_H,
+        );
+        ops.queue(
+            state.pin_ctls.edits[idx],
+            OUTER_PAD + CARD_PAD_X,
+            fy + FIELD_LABEL_H + SEGMENT_INSET,
+            edit_w,
+            FIELD_INPUT_H,
+        );
+        ops.queue(
+            state.pin_ctls.eyes[idx],
+            OUTER_PAD + CARD_PAD_X + edit_w + EYE_BTN_GAP,
+            fy + FIELD_LABEL_H + SEGMENT_INSET,
+            EYE_BTN_W,
+            FIELD_INPUT_H,
+        );
+        fy += FIELD_ROW_STEP;
+    }
+    ops.queue(
+        state.pin_ctls.submit_btn,
+        OUTER_PAD + CARD_PAD_X,
+        fy,
+        PIN_SUBMIT_W,
+        PIN_SUBMIT_H,
+    );
+    if has_result {
+        ops.queue(
+            state.pin_ctls.result_label,
+            OUTER_PAD + CARD_PAD_X,
+            fy + PIN_SUBMIT_H + SECTION_GAP,
+            inner_w,
+            PIN_RESULT_H,
+        );
+    }
+    y + form_h + SECTION_GAP
+}
+
+fn all_child_handles(state: &AppState) -> Vec<HWND> {
+    let mut list = vec![
+        state.main_ctls.status_text,
+        state.main_ctls.reader_combo,
+        state.main_ctls.status_ok_btn,
+        state.main_ctls.pin_codes_btn,
+        state.main_ctls.pin2_notice_text,
+        state.main_ctls.drop_prompt,
+        state.main_ctls.choose_docs_btn,
+        state.main_ctls.doc_list,
+        state.main_ctls.add_docs_btn,
+        state.main_ctls.clear_docs_btn,
+        state.main_ctls.fmt_pdf_btn,
+        state.main_ctls.fmt_asice_btn,
+        state.main_ctls.sign_pin_label,
+        state.main_ctls.sign_pin_edit,
+        state.main_ctls.sign_pin_eye,
+        state.main_ctls.verify_btn,
+        state.main_ctls.sign_btn,
+        state.main_ctls.verify_text,
+        state.main_ctls.verify_done_btn,
+        state.pin_ctls.back_btn,
+        state.pin_ctls.title,
+        state.pin_ctls.notice,
+        state.pin_ctls.submit_btn,
+        state.pin_ctls.result_label,
+        state.pin_ctls.attempts_label,
+    ];
+    list.extend_from_slice(&state.pin_ctls.tab_btns);
+    list.extend_from_slice(&state.pin_ctls.labels);
+    list.extend_from_slice(&state.pin_ctls.edits);
+    list.extend_from_slice(&state.pin_ctls.eyes);
+    list
+}
+
+const fn card_can_sign(state: &AppState) -> bool {
+    if state.card.holder_name.is_some() {
+        matches!(state.card.activation, ActivationRole::Normal)
+            && !matches!(
+                state.card.attention,
+                identity::CardAttention::ResetPin2 | identity::CardAttention::UseOtherSoftware
+            )
+    } else {
+        state.card.phone_signer_available
+    }
+}
+
+const fn is_attention_critical(attention: identity::CardAttention) -> bool {
+    matches!(
+        attention,
+        identity::CardAttention::ResetPin1
+            | identity::CardAttention::ResetPin2
+            | identity::CardAttention::UseOtherSoftware
+    )
+}
+
+fn clean_holder_name(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        String::from("Identity card")
+    } else {
+        trimmed.to_owned()
+    }
+}
+
+fn can_choose_pades(files: &[PathBuf]) -> bool {
+    files.len() == 1
+        && files[0]
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("pdf"))
+}
+
+fn apply_password_mask(edit: HWND, revealed: bool) {
+    let mask = if revealed { 0 } else { BULLET_PASSWORD_CHAR };
+    let _ = send(edit, EM_SETPASSWORDCHAR, mask, 0);
+    let _ = unsafe { InvalidateRect(Some(edit), None, true) };
+}
+
+fn edit_secret(edit: HWND) -> Vec<u8> {
+    let len = usize::try_from(send(edit, WM_GETTEXTLENGTH, 0, 0)).unwrap_or(0);
+    let mut wide = vec![0u16; len.saturating_add(1)];
+    let got = usize::try_from(send(
+        edit,
+        WM_GETTEXT,
+        wide.len(),
+        wide.as_mut_ptr() as isize,
+    ))
+    .unwrap_or(0);
+    let mut bytes = Vec::with_capacity(got);
+    for &unit in &wide[..got] {
+        bytes.push(u8::try_from(unit).unwrap_or(b'?'));
+    }
+    wide.zeroize();
+    bytes
+}
+
+fn get_text(hwnd: HWND) -> String {
+    let len = usize::try_from(send(hwnd, WM_GETTEXTLENGTH, 0, 0)).unwrap_or(0);
+    let mut wide = vec![0u16; len.saturating_add(1)];
+    let got = usize::try_from(send(
+        hwnd,
+        WM_GETTEXT,
+        wide.len(),
+        wide.as_mut_ptr() as isize,
+    ))
+    .unwrap_or(0);
+    String::from_utf16_lossy(&wide[..got])
+}
+
+fn make_static(
+    parent: HWND,
+    id: u16,
+    text: &str,
+    extra_style: u32,
+    font: HFONT,
+) -> windows::core::Result<HWND> {
+    make_child(parent, w!("STATIC"), text, extra_style, id, font)
+}
+
+fn make_owner_button(
+    parent: HWND,
+    id: u16,
+    text: &str,
+    font: HFONT,
+) -> windows::core::Result<HWND> {
+    make_child(
+        parent,
+        w!("BUTTON"),
+        text,
+        u32::try_from(BS_OWNERDRAW).unwrap_or(0) | WS_TABSTOP.0,
+        id,
+        font,
+    )
+}
+
+unsafe extern "system" fn secret_edit_proc(
+    hwnd: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    subclass_id: usize,
+    _ref_data: usize,
+) -> LRESULT {
+    match message {
+        // Prevent copying or cutting revealed PIN/PUK digits to the clipboard.
+        WM_COPY | WM_CUT => LRESULT(0),
+        WM_NCDESTROY => {
+            let _ = unsafe { RemoveWindowSubclass(hwnd, Some(secret_edit_proc), subclass_id) };
+            unsafe { DefSubclassProc(hwnd, message, wparam, lparam) }
+        }
+        _ => unsafe { DefSubclassProc(hwnd, message, wparam, lparam) },
+    }
+}
+
+fn make_password_edit(parent: HWND, id: u16, font: HFONT) -> windows::core::Result<HWND> {
+    let edit = make_child(
+        parent,
+        w!("EDIT"),
+        "",
+        u32::try_from(ES_PASSWORD | ES_AUTOHSCROLL).unwrap_or(0) | WS_BORDER.0 | WS_TABSTOP.0,
+        id,
+        font,
+    )?;
+    apply_password_mask(edit, false);
+    let _ = unsafe { SetWindowSubclass(edit, Some(secret_edit_proc), SECRET_EDIT_SUBCLASS_ID, 0) };
+    Ok(edit)
+}
+
+fn make_child(
+    parent: HWND,
+    class: PCWSTR,
+    text: &str,
+    style: u32,
+    id: u16,
+    font: HFONT,
+) -> windows::core::Result<HWND> {
+    let wide = HSTRING::from(text);
+    let hwnd = unsafe {
+        CreateWindowExW(
+            WINDOW_EX_STYLE::default(),
+            class,
+            &wide,
+            WS_CHILD | WS_CLIPSIBLINGS | WINDOW_STYLE(style),
+            0,
+            0,
+            0,
+            0,
+            Some(parent),
+            Some(HMENU(usize::from(id) as *mut core::ffi::c_void)),
+            None,
+            None,
+        )
+    }?;
+    let _ = send(hwnd, WM_SETFONT, font.0 as usize, 1);
+    Ok(hwnd)
+}
+
+fn place(hwnd: HWND, x: i32, y: i32, w: i32, h: i32, show: bool) {
+    if !unsafe { IsWindow(Some(hwnd)) }.as_bool() {
+        return;
+    }
+    let _ = unsafe { MoveWindow(hwnd, x, y, w.max(0), h.max(0), true) };
+    let _ = unsafe { ShowWindow(hwnd, if show { SW_SHOW } else { SW_HIDE }) };
 }
 
 fn combo_add(combo: HWND, text: &str) {
     let wide = utf16_nul(text);
-    send(combo, CB_ADDSTRING, 0, wide.as_ptr() as isize);
+    let _ = send(combo, CB_ADDSTRING, 0, wide.as_ptr() as isize);
 }
 
-const IDENTITY_ROW_LABELS: [&str; 8] = [
-    "Reader",
-    "Serial",
-    "Holder",
-    "Card",
-    "Activation PIN",
-    "Basic PIN 1",
-    "Signature PIN 2",
-    "PUK",
-];
-const PIN_ROW_LABELS: [&str; 5] = ["Holder", "Serial", "Basic PIN 1", "Signature PIN 2", "PUK"];
-
-/// Add a title + subtitle header. Handles need no later updates.
-#[allow(
-    clippy::too_many_arguments,
-    reason = "row builders take window handles, ids, text, and metrics as flat parameters; a builder struct would just rename the argument list"
-)]
-fn add_header(
-    page: HWND,
-    instance: HINSTANCE,
-    index: usize,
-    title: &str,
-    sub: &str,
-    title_font: HFONT,
-    body_font: HFONT,
-    tints: &mut Vec<(HWND, u32)>,
-) -> windows::core::Result<()> {
-    let head = child(
-        w!("STATIC"),
-        title,
-        WS_CHILD | WS_VISIBLE,
-        16,
-        12,
-        640,
-        28,
-        page,
-        IDC_HEAD + id_offset(index),
-        instance,
-    )?;
-    set_font(head, title_font);
-    let subhead = child(
-        w!("STATIC"),
-        sub,
-        WS_CHILD | WS_VISIBLE,
-        16,
-        40,
-        640,
-        20,
-        page,
-        IDC_SUBHEAD + id_offset(index),
-        instance,
-    )?;
-    set_font(subhead, body_font);
-    tints.push((subhead, GRAY));
-    Ok(())
+fn set_text(hwnd: HWND, text: &str) {
+    let wide = utf16_nul(text);
+    let _ = send(hwnd, WM_SETTEXT, 0, wide.as_ptr() as isize);
 }
 
-/// Add one label/value row; returns the value handle. The label is
-/// gray; the value starts dark and re-tints via `set_tint`.
-#[allow(
-    clippy::too_many_arguments,
-    reason = "row builders take window handles, ids, text, and metrics as flat parameters; a builder struct would just rename the argument list"
-)]
-fn add_row(
-    page: HWND,
-    instance: HINSTANCE,
-    label_id: u16,
-    value_id: u16,
-    y: i32,
-    label: &str,
-    value_width: i32,
-    body_font: HFONT,
-    tints: &mut Vec<(HWND, u32)>,
-) -> windows::core::Result<HWND> {
-    let lab = child(
-        w!("STATIC"),
-        label,
-        WS_CHILD | WS_VISIBLE,
-        16,
-        y,
-        140,
-        20,
-        page,
-        label_id,
-        instance,
-    )?;
-    set_font(lab, body_font);
-    tints.push((lab, GRAY));
-    let value = child(
-        w!("STATIC"),
-        "—",
-        WS_CHILD | WS_VISIBLE,
-        164,
-        y,
-        value_width,
-        20,
-        page,
-        value_id,
-        instance,
-    )?;
-    set_font(value, body_font);
-    Ok(value)
+fn send(hwnd: HWND, message: u32, wparam: usize, lparam: isize) -> isize {
+    unsafe { SendMessageW(hwnd, message, Some(WPARAM(wparam)), Some(LPARAM(lparam))) }.0
 }
 
-/// Resolve control colors: (text COLORREF, white-background).
-/// Snapshots out of `STATE`; holds no borrow for the GDI calls.
-fn ctl_colors(message: u32, ctl: HWND) -> (u32, bool) {
-    let snapshot = STATE.with(|cell| {
-        cell.borrow()
-            .as_ref()
-            .map(|state| (state.pin_result, state.pin_result_ok, state.tints.clone()))
-    });
-    let Some((pin_result, pin_ok, tints)) = snapshot else {
-        return (INK, message == WM_CTLCOLOREDIT);
+fn ui_font(height: i32, weight: i32) -> HFONT {
+    let mut metrics = NONCLIENTMETRICSW {
+        cbSize: u32::try_from(size_of::<NONCLIENTMETRICSW>()).unwrap_or(u32::MAX),
+        ..NONCLIENTMETRICSW::default()
     };
-    if ctl == pin_result {
-        let fg = match pin_ok {
-            Some(true) => SUCCESS,
-            Some(false) => ERROR,
-            None => INK,
-        };
-        return (fg, true);
+    if unsafe {
+        SystemParametersInfoW(
+            SPI_GETNONCLIENTMETRICS,
+            metrics.cbSize,
+            Some((&raw mut metrics).cast()),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        )
     }
-    if message == WM_CTLCOLOREDIT {
-        return (INK, true);
-    }
-    for (hwnd, color) in &tints {
-        if *hwnd == ctl {
-            return (*color, false);
+    .is_ok()
+    {
+        metrics.lfMessageFont.lfHeight = height;
+        metrics.lfMessageFont.lfWeight = weight;
+        let font = unsafe { CreateFontIndirectW(&raw const metrics.lfMessageFont) };
+        if !font.0.is_null() {
+            return font;
         }
     }
-    (INK, false)
-}
-
-/// Set (or replace) a STATIC's text color. Call before `set_text`;
-/// the repaint picks the color up.
-fn set_tint(hwnd: HWND, color: u32) {
-    STATE.with(|cell| {
-        if let Some(state) = cell.borrow_mut().as_mut() {
-            if let Some(slot) = state.tints.iter_mut().find(|slot| slot.0 == hwnd) {
-                slot.1 = color;
-            } else {
-                state.tints.push((hwnd, color));
-            }
-        }
-    });
-}
-
-const fn state_color(kind: identity::StateKind) -> u32 {
-    match kind {
-        identity::StateKind::Ok => SUCCESS,
-        identity::StateKind::Warn => WARNING,
-        identity::StateKind::Bad => ERROR,
-        identity::StateKind::Neutral => INK,
-    }
-}
-
-/// Release owned GDI objects and shut GDI+ down. Main thread only.
-fn destroy_graphics() {
-    STATE.with(|cell| {
-        if let Some(state) = cell.borrow_mut().as_mut() {
-            let brush = std::mem::replace(&mut state.bg_brush, HBRUSH(std::ptr::null_mut()));
-            let hbmp = std::mem::replace(&mut state.photo_hbmp, HBITMAP(std::ptr::null_mut()));
-            let token = std::mem::replace(&mut state.gdiplus, 0);
-            let font = std::mem::replace(&mut state.font, HFONT(std::ptr::null_mut()));
-            let title = std::mem::replace(&mut state.font_title, HFONT(std::ptr::null_mut()));
-            let mono = std::mem::replace(&mut state.font_mono, HFONT(std::ptr::null_mut()));
-            unsafe {
-                for object in [brush.0, hbmp.0] {
-                    if !object.is_null() {
-                        let _ = DeleteObject(HGDIOBJ(object));
-                    }
-                }
-                for object in [font.0, title.0, mono.0] {
-                    if !object.is_null() {
-                        let _ = DeleteObject(HGDIOBJ(object));
-                    }
-                }
-                if token != 0 {
-                    GdiplusShutdown(token);
-                }
-            }
-        }
-    });
-}
-
-fn ui_font(height: i32, weight: i32, face: &str) -> HFONT {
-    let wide = utf16_nul(face);
+    let face = utf16_nul("Segoe UI");
     unsafe {
         CreateFontW(
             height,
@@ -3168,180 +2955,60 @@ fn ui_font(height: i32, weight: i32, face: &str) -> HFONT {
             FONT_CLIP_PRECISION(0),
             DEFAULT_QUALITY,
             0,
-            PCWSTR(wide.as_ptr()),
+            PCWSTR(face.as_ptr()),
         )
     }
 }
 
-fn list_selection(list: HWND) -> Option<String> {
-    let index = send(list, LB_GETCURSEL, 0, 0);
-    if index < 0 {
-        return None;
+fn release_gdi_handles(
+    gdiplus: usize,
+    canvas_brush: HBRUSH,
+    card_brush: HBRUSH,
+    font_body: HFONT,
+    font_semibold: HFONT,
+    font_title: HFONT,
+    font_caption: HFONT,
+) {
+    for handle in [
+        canvas_brush.into(),
+        card_brush.into(),
+        font_body.into(),
+        font_semibold.into(),
+        font_title.into(),
+        font_caption.into(),
+    ] {
+        let _ = unsafe { DeleteObject(handle) };
     }
-    let length = send(list, LB_GETTEXTLEN, usize::try_from(index).unwrap_or(0), 0);
-    if length <= 0 || length > 4096 {
-        return None;
-    }
-    let mut buffer = vec![0u16; usize::try_from(length).unwrap_or(0) + 1];
-    let copied = send(
-        list,
-        LB_GETTEXT,
-        usize::try_from(index).unwrap_or(0),
-        buffer.as_mut_ptr() as isize,
-    );
-    if copied <= 0 {
-        return None;
-    }
-    String::from_utf16(&buffer[..usize::try_from(copied).unwrap_or(0)]).ok()
-}
-
-/// Low 16 bits of a message parameter: control id, notification
-/// code (`LOWORD`). Win32 packs these by contract; the mask
-/// documents the width.
-#[allow(
-    clippy::cast_possible_truncation,
-    reason = "Win32 message cracking takes the low 16 bits by contract (LOWORD)"
-)]
-const fn low_word(value: usize) -> u16 {
-    (value & 0xFFFF) as u16
-}
-
-/// Notification code out of a `WM_COMMAND` `WPARAM`: the id and
-/// code live in the low 32 bits, compared against `u32`
-/// constants (`HIWORD` widened).
-#[allow(
-    clippy::cast_possible_truncation,
-    reason = "WM_COMMAND packs id and code in the low 32 bits of WPARAM; the high bits are zero"
-)]
-const fn command_code(value: usize) -> u32 {
-    (value >> 16) as u32
-}
-
-/// Loop index as a control-id offset. Id-building loops run over
-/// single-digit row counts, so the value always fits.
-#[allow(
-    clippy::cast_possible_truncation,
-    reason = "control-id loops enumerate fewer than ten rows; the index always fits u16"
-)]
-const fn id_offset(index: usize) -> u16 {
-    index as u16
-}
-
-/// Loop index as a pixel coordinate. Layout loops run over
-/// single-digit row counts, so the value always fits.
-#[allow(
-    clippy::cast_possible_truncation,
-    clippy::cast_possible_wrap,
-    reason = "layout loops enumerate fewer than ten rows; the index always fits i32"
-)]
-const fn layout_index(index: usize) -> i32 {
-    index as i32
-}
-
-fn send(hwnd: HWND, message: u32, wparam: usize, lparam: isize) -> isize {
-    unsafe { SendMessageW(hwnd, message, Some(WPARAM(wparam)), Some(LPARAM(lparam))) }.0
-}
-
-fn add_tab(tabs: HWND, index: usize, title: &str) {
-    let mut text = utf16_nul(title);
-    let item = TCITEMW {
-        mask: TCIF_TEXT,
-        dwState: TAB_CONTROL_ITEM_STATE(0),
-        dwStateMask: TAB_CONTROL_ITEM_STATE(0),
-        pszText: PWSTR(text.as_mut_ptr()),
-        cchTextMax: 0,
-        iImage: 0,
-        lParam: LPARAM(0),
-    };
-    send(tabs, TCM_INSERTITEMW, index, &raw const item as isize);
-}
-
-fn list_add(list: HWND, text: &str) {
-    let wide = utf16_nul(text);
-    send(list, LB_ADDSTRING, 0, wide.as_ptr() as isize);
-}
-
-fn set_text(hwnd: HWND, text: &str) {
-    let wide = utf16_nul(text);
-    send(hwnd, WM_SETTEXT, 0, wide.as_ptr() as isize);
-}
-
-fn set_font(hwnd: HWND, font: HFONT) {
-    send(hwnd, WM_SETFONT, font.0 as usize, 1);
-}
-
-fn warn(text: &str) {
-    let body = HSTRING::from(text);
-    let caption = HSTRING::from("RefineID");
-    let _ = unsafe { MessageBoxW(None, &body, &caption, MB_OK | MB_ICONWARNING) };
-}
-
-fn info(text: &str) {
-    let body = HSTRING::from(text);
-    let caption = HSTRING::from("RefineID");
-    let _ = unsafe { MessageBoxW(None, &body, &caption, MB_OK | MB_ICONINFORMATION) };
-}
-
-#[allow(
-    clippy::too_many_arguments,
-    reason = "the child-window helper mirrors CreateWindowExW's parameter list; callers pass position, size, style, and id straight through"
-)]
-fn child(
-    class: PCWSTR,
-    title: &str,
-    style: WINDOW_STYLE,
-    x: i32,
-    y: i32,
-    width: i32,
-    height: i32,
-    parent: HWND,
-    id: u16,
-    instance: HINSTANCE,
-) -> windows::core::Result<HWND> {
-    let text = HSTRING::from(title);
-    unsafe {
-        CreateWindowExW(
-            WINDOW_EX_STYLE::default(),
-            class,
-            &text,
-            style,
-            x,
-            y,
-            width,
-            height,
-            Some(parent),
-            Some(menu_id(id)),
-            Some(instance),
-            None,
-        )
+    if gdiplus != 0 {
+        unsafe { GdiplusShutdown(gdiplus) };
     }
 }
 
-const fn menu_id(id: u16) -> HMENU {
-    HMENU(id as usize as *mut core::ffi::c_void)
-}
-
-fn message_font() -> HFONT {
-    let mut metrics: NONCLIENTMETRICSW = unsafe { std::mem::zeroed() };
-    metrics.cbSize = u32::try_from(size_of::<NONCLIENTMETRICSW>()).unwrap_or(u32::MAX);
-    let _ = unsafe {
-        SystemParametersInfoW(
-            SPI_GETNONCLIENTMETRICS,
-            metrics.cbSize,
-            Some((&raw mut metrics).cast::<core::ffi::c_void>()),
-            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
-        )
-    };
-    unsafe { CreateFontIndirectW(&raw const metrics.lfMessageFont) }
+fn destroy_resources() {
+    STATE.with(|cell| {
+        if let Some(state) = cell.borrow_mut().take() {
+            release_gdi_handles(
+                state.gdiplus,
+                state.canvas_brush,
+                state.card_brush,
+                state.font_body,
+                state.font_semibold,
+                state.font_title,
+                state.font_caption,
+            );
+        }
+    });
 }
 
 fn utf16_nul(text: &str) -> Vec<u16> {
     text.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
-/// The language the user's Windows interface is shown in, as the stamp
-/// names it.
 fn user_interface_language() -> StampLanguage {
-    // SAFETY: the call takes no arguments and returns a language identifier.
-    StampLanguage::for_windows_language(unsafe { GetUserDefaultUILanguage() })
+    match unsafe { GetUserDefaultUILanguage() } & PRIMARY_LANG_MASK {
+        LANG_FINNISH => StampLanguage::Finnish,
+        LANG_SWEDISH => StampLanguage::Swedish,
+        LANG_ESTONIAN => StampLanguage::Estonian,
+        _ => StampLanguage::English,
+    }
 }
