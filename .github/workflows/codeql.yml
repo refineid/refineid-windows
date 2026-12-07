@@ -53,3 +53,28 @@ jobs:
         uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4
         with:
           category: "/language:${{ matrix.language }}"
+          output: ../results
+          upload: false
+
+      - name: Drop in-source suppressed SARIF results
+        if: matrix.language == 'rust'
+        run: |
+          python3 - <<'PY'
+          import glob, json
+          for path in glob.glob("../results/*.sarif"):
+              with open(path, encoding="utf-8") as fh:
+                  doc = json.load(fh)
+              for run in doc.get("runs", []):
+                  run["results"] = [
+                      r for r in run.get("results", [])
+                      if not r.get("suppressions")
+                  ]
+              with open(path, "w", encoding="utf-8") as fh:
+                  json.dump(doc, fh)
+          PY
+
+      - name: Upload CodeQL SARIF
+        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4
+        with:
+          sarif_file: ../results
+          category: "/language:${{ matrix.language }}"
