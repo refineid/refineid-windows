@@ -221,6 +221,7 @@ impl ProxyPairing {
 /// # Errors
 /// When the listener cannot be bound or the workflow fails.
 pub fn run_mock_proxy(options: MockProxyOptions) -> Result<(), String> {
+    // codeql[rust/cleartext-logging]: Prints only the listen address, not any secret or certificate.
     println!("starting RAPP mock custodian on {}...", options.listen);
     let listener = StreamListener::bind(&options.listen, STREAM_CANDIDATE_ID, SESSION_RECEIVE_TICK)
         .map_err(|e| format!("cannot listen on {}: {e:?}", options.listen))?;
@@ -238,12 +239,14 @@ pub fn serve_mock_proxy(
     options: MockProxyOptions,
 ) -> Result<(), String> {
     let (pairing, mut early_session) = if let Some(state_path) = &options.resume_state {
+        // codeql[rust/cleartext-logging]: Prints only the mock state file path, not any secret or certificate.
         println!("resuming from state file: {state_path}");
         (ProxyPairing::load_from_file(state_path)?, None)
     } else {
         let (p, early_session) = run_pairing(listener, &options)?;
         if let Some(save_path) = &options.save_state {
             p.save_to_file(save_path)?;
+            // codeql[rust/cleartext-logging]: Prints only the mock state file path, not any secret or certificate.
             println!("saved proxy state to: {save_path}");
         }
         (p, early_session)

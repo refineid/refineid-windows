@@ -130,6 +130,7 @@ fn main() {
         }
     };
     if let Err(message) = outcome {
+        // codeql[rust/cleartext-logging]: CLI error message carries no credentials or secrets; taint comes from MockProxyOptions::with_mock_certificate.
         eprintln!("error: {message}");
         std::process::exit(1);
     }
