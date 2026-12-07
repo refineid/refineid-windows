@@ -129,6 +129,9 @@
   <data name="DriverLaneHint" xml:space="preserve">
     <value>Funktionerna för kortet i läsaren behöver FINEID-drivrutinerna. Underskrift med telefonen via fjärrläsaren fungerar ändå.</value>
   </data>
+  <data name="GetDriversAction" xml:space="preserve">
+    <value>Hämta drivrutiner</value>
+  </data>
   <data name="PairingDialog.Title" xml:space="preserve">
     <value>Fjärrkort</value>
   </data>

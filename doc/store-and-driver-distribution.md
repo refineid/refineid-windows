@@ -25,7 +25,7 @@ without any local card driver:
   - If registered, enable the local-card lanes (PC/SC contactless/contact
     flows as they stand today).
   - If missing, show an informational lane and a `Get drivers` action that
-    opens `https://pkg.refineid.fi/drivers` in the user's browser.
+    opens `https://pkg.refineid.fi/windows` in the user's browser.
 
 ### pkg.refineid.fi (future)
 
@@ -46,9 +46,24 @@ without any local card driver:
 ### Driver installer channels
 
 The driver installer (minidriver + KSP MSI) is published via GitHub
-Releases with a winget manifest; the app itself comes from the
-Microsoft Store, which signs it. The installer signing route (SignPath
-Foundation or Trusted Signing) is not yet chosen.
+Releases and indexed under `https://pkg.refineid.fi/windows` (matching
+`/ubuntu` and `/freebsd` on `pkg.refineid.fi`), alongside a winget
+manifest; the app itself comes from the Microsoft Store, which signs it.
+The installer signing route (SignPath Foundation or Trusted Signing) is
+not yet chosen.
+
+Because Windows Installer `.msi` packages are architecture-specific and
+GitHub Pages serves static files, `pkg.refineid.fi/windows` publishes:
+
+- `https://pkg.refineid.fi/windows` — human-readable download page
+  opened by the Store app's `Get drivers` action (opening a web page
+  rather than triggering a raw `.msi` download directly keeps the app
+  cleanly within Microsoft Store policy);
+- `https://pkg.refineid.fi/windows/refineid-card-driver-x64.msi` and
+  `https://pkg.refineid.fi/windows/refineid-card-driver-arm64.msi` —
+  stable per-architecture URLs serving the latest signed MSI directly;
+- `https://pkg.refineid.fi/windows/SHA256SUMS` — checksums for the
+  published packages.
 
 ## Driver/card-mode details
 
@@ -98,10 +113,11 @@ Foundation or Trusted Signing) is not yet chosen.
 2. **Store app defaults**: hide the local-card sections while detection is
    negative; keep RAPP document signing and signed-document validation
    always available.
-3. **`Get drivers` button**: open the pkg.refineid.fi browser URL.
-4. **pkg.refineid.fi initial version**: serve the signed minidriver/PKCS#11
-   installer, a `Getting Started` page, and a short "connect the reader"
-   walkthrough. Content is unsigned inert download binaries.
+3. **`Get drivers` button** (done): opens `https://pkg.refineid.fi/windows`
+   in the default browser from the `DriverLaneHint` InfoBar.
+4. **`pkg.refineid.fi/windows` initial version**: serve the download page,
+   stable per-architecture MSI URLs (`refineid-card-driver-x64.msi` and
+   `refineid-card-driver-arm64.msi`), and `SHA256SUMS` from GitHub Pages.
 5. **Track inventory**: add a small `doc/adrs/005-store-vs-pkg-split.md`
    later when the driver docs landing page is live.
 

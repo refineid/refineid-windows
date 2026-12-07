@@ -57,6 +57,9 @@ internal sealed partial class MainPage : Page
     /// <summary>How long a card that could not be read is left alone.</summary>
     private static readonly TimeSpan RetryInterval = TimeSpan.FromSeconds(30);
 
+    /// <summary>Landing page for the out-of-band Windows Card Driver MSI.</summary>
+    private static readonly Uri DriversPageUri = new("https://pkg.refineid.fi/windows");
+
     private static readonly SolidColorBrush OrangeNoticeBrush = new(
         Color.FromArgb(0xFF, 0xD9, 0x77, 0x06)
     );
@@ -545,12 +548,42 @@ internal sealed partial class MainPage : Page
 
             if (this.isLoaded && support.State == "driver_not_installed")
             {
-                this.ShowInfoBar(InfoBarSeverity.Informational, Strings.Get("DriverLaneHint"));
+                string actionLabel = Strings.Get("GetDriversAction");
+                Button actionButton = new() { Content = actionLabel };
+                AutomationProperties.SetAutomationId(actionButton, "GetDriversButton");
+                AutomationProperties.SetName(actionButton, actionLabel);
+                actionButton.Click += this.GetDriversButton_Click;
+                this.ShowInfoBar(
+                    InfoBarSeverity.Informational,
+                    Strings.Get("DriverLaneHint"),
+                    actionButton
+                );
             }
         }
         catch (Exception)
         {
             // Missing or unavailable card service is already surfaced by the card check path.
+        }
+    }
+
+    [SuppressMessage(
+        "Design",
+        "CA1031:Do not catch general exception types",
+        Justification = "An exception leaving an async void click handler terminates the process; browser launch failures are reported in Debug."
+    )]
+    private async void GetDriversButton_Click(object sender, RoutedEventArgs args)
+    {
+        try
+        {
+            _ = await Windows.System.Launcher.LaunchUriAsync(DriversPageUri);
+        }
+        catch (Exception error)
+        {
+#if DEBUG
+            DevErrorLog.Report("open drivers page failed", error.GetType().Name);
+#else
+            _ = error;
+#endif
         }
     }
 
@@ -2111,10 +2144,11 @@ internal sealed partial class MainPage : Page
         this.BusyOverlay.IsHitTestVisible = busy;
     }
 
-    private void ShowInfoBar(InfoBarSeverity severity, string message)
+    private void ShowInfoBar(InfoBarSeverity severity, string message, Button? actionButton = null)
     {
         this.StatusInfoBar.Severity = severity;
         this.StatusInfoBar.Message = message;
+        this.StatusInfoBar.ActionButton = actionButton;
         this.StatusInfoBar.IsOpen = true;
     }
 }
