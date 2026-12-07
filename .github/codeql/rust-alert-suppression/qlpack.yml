@@ -1,0 +1,7 @@
+# Copyright 2026 Petri Koistinen. Licensed under the Apache License, Version 2.0.
+name: refineid/rust-alert-suppression
+version: 0.1.0
+extractor: rust
+dependencies:
+  codeql/rust-all: "*"
+  codeql/util: "*"
