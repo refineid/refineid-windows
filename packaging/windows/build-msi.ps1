@@ -73,10 +73,10 @@ param(
     # refineid_card.cat.
     [string]$DriverPackage,
 
-    # RFC 3161 timestamp authority. A timestamped signature stays verifiable
-    # after the signing certificate expires, so this is worth keeping even
-    # for a self-signed identity.
-    [string]$TimestampUrl = 'http://timestamp.digicert.com'
+    # RFC 3161 Authenticode timestamp authority (Microsoft-trusted root). A
+    # timestamped signature stays verifiable after the signing certificate
+    # expires, so this is worth keeping even for a self-signed identity.
+    [string]$TimestampUrl = 'http://timestamp.sectigo.com'
 )
 
 Set-StrictMode -Version Latest
