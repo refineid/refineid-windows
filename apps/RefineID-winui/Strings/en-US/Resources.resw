@@ -129,6 +129,9 @@
   <data name="DriverLaneHint" xml:space="preserve">
     <value>Local-card functions need the FINEID drivers. Phone-powered signing via Remote Reader still works.</value>
   </data>
+  <data name="GetDriversAction" xml:space="preserve">
+    <value>Get drivers</value>
+  </data>
   <data name="PairingDialog.Title" xml:space="preserve">
     <value>Remote Card</value>
   </data>
