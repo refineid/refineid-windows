@@ -94,4 +94,9 @@ if [ "$HOST_TARGET" != "$WINDOWS_TARGET" ] \
     RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --quiet --target "$WINDOWS_TARGET"
 fi
 
+if command -v cargo-audit >/dev/null 2>&1; then
+    echo "pre-push: cargo audit -D warnings"
+    cargo audit -D warnings
+fi
+
 echo "pre-push: ok (Cargo.lock matches the manifests, documentation builds)"
